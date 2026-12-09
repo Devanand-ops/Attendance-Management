@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # Daymark Attendance
 
 Daymark is an attendance app with a React/Vite frontend, a Node.js API, and MySQL storage.
@@ -16,6 +15,3 @@ The admin creates employee accounts. A secure temporary password is shown to the
 ## Build
 
 Run `npm run build` to create a production frontend build in `dist/`.
-=======
-# Attendance-Management
->>>>>>> 9d5ec375db2515d766d2b7a4695990f6ec766a4e
