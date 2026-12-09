@@ -1,0 +1,39 @@
+CREATE TABLE IF NOT EXISTS employees (
+  id CHAR(36) PRIMARY KEY,
+  name VARCHAR(120) NOT NULL,
+  email VARCHAR(255) NOT NULL UNIQUE,
+  department VARCHAR(120) NOT NULL,
+  card_id VARCHAR(80) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS admin_users (
+  id TINYINT UNSIGNED PRIMARY KEY,
+  username VARCHAR(120) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT one_admin_account CHECK (id = 1)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS attendance (
+  id CHAR(36) PRIMARY KEY,
+  employee_id CHAR(36) NOT NULL,
+  work_date DATE NOT NULL,
+  entry_at DATETIME(3) NOT NULL,
+  exit_at DATETIME(3) NULL,
+  UNIQUE KEY one_record_per_employee_per_day (employee_id, work_date),
+  CONSTRAINT attendance_employee_fk
+    FOREIGN KEY (employee_id) REFERENCES employees(id)
+    ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS work_schedule (
+  id TINYINT UNSIGNED PRIMARY KEY,
+  check_in_time TIME NOT NULL,
+  check_out_time TIME NOT NULL
+) ENGINE=InnoDB;
+
+INSERT IGNORE INTO work_schedule (id, check_in_time, check_out_time)
+VALUES (1, '09:00:00', '17:00:00');
