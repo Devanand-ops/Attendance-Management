@@ -23,7 +23,7 @@ If the database or user already exists, skip its `CREATE` statement. Use the exi
 
 ## Create the tables
 
-In Workbench, select `daymark_attendance` as the default schema, open `schema.sql`, and run it. It creates employee accounts, admin account, attendance records, work schedule, and the default 09:00–17:00 schedule.
+In Workbench, select `daymark_attendance` as the default schema, open `backend/schema.sql`, and run it. It creates employee accounts, admin account, attendance records, work schedule, persistent login sessions, and the default 09:00-17:00 schedule.
 
 If you already have the older `employees` table, run this one-time migration before starting the app:
 
@@ -44,4 +44,4 @@ DB_USER=daymark_app
 DB_PASSWORD=your-actual-database-password
 ```
 
-Save `.env`; it is excluded from the project ZIP and should remain private. Then run `npm install` followed by `npm run dev`. The Node API checks the database connection when it starts. The app user has CRUD permissions only; run future schema changes in Workbench using an authorized database account.
+Save `.env`; it is excluded from version control and should remain private. Then run `npm install` followed by `npm run dev` from the repository root. The Node API checks the database connection when it starts. The app user has CRUD permissions only; run future schema changes in Workbench using an authorized database account.

@@ -1,0 +1,14 @@
+[build]
+  command = "npm run build --workspace frontend"
+  publish = "frontend/dist"
+
+[[redirects]]
+  from = "/api/*"
+  to = "https://REPLACE-WITH-YOUR-VERCEL-PROJECT.vercel.app/api/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

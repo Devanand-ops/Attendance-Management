@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
+const frontendRoot = join(root, "frontend");
+const backendRoot = join(root, "backend");
 let server;
 let vite;
 let shuttingDown = false;
@@ -16,7 +18,7 @@ function stop(code = 0) {
 }
 
 function startVite() {
-  vite = spawn(process.execPath, [join(root, "node_modules", "vite", "bin", "vite.js")], { cwd: root, stdio: "inherit" });
+  vite = spawn(process.execPath, [join(root, "node_modules", "vite", "bin", "vite.js")], { cwd: frontendRoot, stdio: "inherit" });
   vite.on("error", (error) => { console.error("Could not start Vite:", error); stop(1); });
   vite.on("exit", (code) => { if (!shuttingDown) stop(code || 0); });
 }
@@ -49,7 +51,7 @@ async function start() {
       }
     }
     const childEnv = { ...process.env, API_PORT: String(apiPort) };
-    server = spawn(process.execPath, [join(root, "server.js")], { cwd: root, stdio: "inherit", env: childEnv });
+    server = spawn(process.execPath, [join(backendRoot, "server.js")], { cwd: backendRoot, stdio: "inherit", env: childEnv });
     server.on("error", (error) => { console.error("Could not start the Node.js API:", error); stop(1); });
     server.on("exit", (code) => { if (!shuttingDown) stop(code || 0); });
   }

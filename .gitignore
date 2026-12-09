@@ -2,3 +2,9 @@ node_modules/
 dist/
 .env
 appengine-generated/
+
+# Local Netlify folder
+.netlify
+
+.vercel
+.env*

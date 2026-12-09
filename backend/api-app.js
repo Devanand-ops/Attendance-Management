@@ -1,21 +1,19 @@
-import { createServer } from "node:http";
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { getPool } from "./db.js";
 
 try {
-  const envText = readFileSync(new URL("./.env", import.meta.url), "utf8");
+  const envText = readFileSync(new URL("../.env", import.meta.url), "utf8");
   for (const line of envText.split(/\r?\n/)) {
-    const match = line.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/);
+    const match = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
     if (match && process.env[match[1]] === undefined) process.env[match[1]] = match[2].replace(/^(\"|')(.+)\1$/, "$2");
   }
 } catch (error) { if (error.code !== "ENOENT") throw error; }
 
-const port = Number(process.env.API_PORT || 3001);
-const sessions = new Map();
 const db = getPool();
 await db.query("SELECT 1");
 for (const table of ["admin_users", "employees", "attendance", "work_schedule"]) await db.query(`SELECT id FROM ${table} LIMIT 0`);
+await db.query("SELECT token_hash FROM auth_sessions LIMIT 0");
 const [flagColumn] = await db.execute("SHOW COLUMNS FROM employees LIKE 'must_change_password'");
 if (!flagColumn.length) throw new Error("Run ALTER TABLE employees ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT FALSE; in MySQL Workbench, then restart the app.");
 console.log(`Connected to MySQL database \"${process.env.DB_NAME}\".`);
@@ -25,6 +23,17 @@ async function body(req) { let raw = ""; for await (const chunk of req) raw += c
 function tokenFrom(req) {
   const cookie = req.headers.cookie?.split(";").map((part) => part.trim()).find((part) => part.startsWith("daymark_session="));
   return cookie ? decodeURIComponent(cookie.slice("daymark_session=".length)) : "";
+}
+function sessionTokenHash(req) {
+  const token = tokenFrom(req);
+  return token ? createHash("sha256").update(token).digest("hex") : "";
+}
+async function sessionFromRequest(req) {
+  const tokenHash = sessionTokenHash(req);
+  if (!tokenHash) return null;
+  const [rows] = await db.execute("SELECT role, username, display_name AS displayName, employee_id AS employeeId, must_change_password AS mustChangePassword FROM auth_sessions WHERE token_hash = ? AND expires_at > UTC_TIMESTAMP() LIMIT 1", [tokenHash]);
+  if (!rows[0]) return null;
+  return { ...rows[0], mustChangePassword: Boolean(rows[0].mustChangePassword) };
 }
 function hashPassword(password) { const salt = randomBytes(16).toString("hex"); return `${salt}:${scryptSync(password, salt, 64).toString("hex")}`; }
 function verifyPassword(password, stored) {
@@ -56,22 +65,24 @@ function attendanceFromRow(row) {
 }
 async function employeeByEmail(email) { const [rows] = await db.execute("SELECT * FROM employees WHERE LOWER(email) = LOWER(?) LIMIT 1", [email]); return rows[0] ? employeeFromRow(rows[0]) : null; }
 async function setCookie(req, res, user) {
-  const key = randomUUID();
-  sessions.set(key, { ...user, expiresAt: Date.now() + 8 * 60 * 60 * 1000 });
+  const token = randomBytes(32).toString("base64url");
+  const tokenHash = createHash("sha256").update(token).digest("hex");
+  const expiresAt = new Date(Date.now() + 8 * 60 * 60 * 1000);
+  await db.execute("INSERT INTO auth_sessions (token_hash, role, username, display_name, employee_id, must_change_password, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [tokenHash, user.role, user.username, user.displayName, user.employeeId ?? null, Boolean(user.mustChangePassword), expiresAt]);
+  await db.execute("DELETE FROM auth_sessions WHERE expires_at <= UTC_TIMESTAMP()");
   const secure = req.socket.encrypted || req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "";
-  res.setHeader("Set-Cookie", `daymark_session=${encodeURIComponent(key)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${secure}`);
+  res.setHeader("Set-Cookie", `daymark_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${secure}`);
 }
 
-createServer(async (req, res) => {
+export async function handleApiRequest(req, res) {
   try {
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
     const path = url.pathname.split("/").filter(Boolean);
     if (req.method === "GET" && url.pathname === "/api/health") return send(res, 200, { ok: true, version: 16 });
     if (req.method === "GET" && url.pathname === "/api/auth/session") {
-      const key = tokenFrom(req); const session = sessions.get(key);
+      const session = await sessionFromRequest(req);
       const [[admins], [employees]] = await Promise.all([db.execute("SELECT id FROM admin_users LIMIT 1"), db.execute("SELECT id FROM employees LIMIT 1")]);
-      if (session && session.expiresAt > Date.now()) return send(res, 200, { authenticated: true, role: session.role, username: session.username, displayName: session.displayName, employeeId: session.employeeId ?? null, mustChangePassword: Boolean(session.mustChangePassword), adminAccountExists: admins.length > 0, employeeLoginAvailable: employees.length > 0 });
-      if (key) sessions.delete(key);
+      if (session) return send(res, 200, { authenticated: true, role: session.role, username: session.username, displayName: session.displayName, employeeId: session.employeeId ?? null, mustChangePassword: session.mustChangePassword, adminAccountExists: admins.length > 0, employeeLoginAvailable: employees.length > 0 });
       return send(res, 200, { authenticated: false, adminAccountExists: admins.length > 0, employeeLoginAvailable: employees.length > 0 });
     }
     if (req.method === "POST" && url.pathname === "/api/auth/setup") {
@@ -102,17 +113,20 @@ createServer(async (req, res) => {
       return send(res, 200, { authenticated: true, ...user });
     }
     if (req.method === "POST" && url.pathname === "/api/auth/logout") {
-      sessions.delete(tokenFrom(req)); res.setHeader("Set-Cookie", "daymark_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"); return send(res, 200, { ok: true });
+      const tokenHash = sessionTokenHash(req);
+      if (tokenHash) await db.execute("DELETE FROM auth_sessions WHERE token_hash = ?", [tokenHash]);
+      res.setHeader("Set-Cookie", "daymark_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"); return send(res, 200, { ok: true });
     }
 
-    const key = tokenFrom(req); const session = sessions.get(key);
-    if (!session || session.expiresAt <= Date.now()) { if (key) sessions.delete(key); return send(res, 401, { error: "Please sign in to continue." }); }
+    const session = await sessionFromRequest(req);
+    if (!session) return send(res, 401, { error: "Please sign in to continue." });
     const admin = session.role === "admin";
     if (req.method === "POST" && url.pathname === "/api/auth/password") {
       if (session.role !== "employee") return send(res, 403, { error: "Only employees can change their password here." });
       const input = await body(req); if (!validPassword(input.password)) return send(res, 400, { error: passwordMessage });
       await db.execute("UPDATE employees SET password_hash = ?, must_change_password = FALSE WHERE id = ?", [hashPassword(input.password), session.employeeId]);
-      session.mustChangePassword = false; return send(res, 200, { ok: true });
+      await db.execute("UPDATE auth_sessions SET must_change_password = FALSE WHERE token_hash = ?", [sessionTokenHash(req)]);
+      return send(res, 200, { ok: true });
     }
     if (session.role === "employee" && session.mustChangePassword) return send(res, 403, { error: "Change your temporary password before continuing.", mustChangePassword: true });
 
@@ -193,4 +207,4 @@ createServer(async (req, res) => {
     if (error.code === "ER_DUP_ENTRY") return send(res, 409, { error: "This email, card ID, or attendance record already exists." });
     return send(res, error instanceof SyntaxError ? 400 : 500, { error: error instanceof SyntaxError ? "Invalid JSON body." : error.message?.startsWith("Missing MySQL settings") ? error.message : "Internal server error." });
   }
-}).listen(port, () => console.log(`Attendance API listening on http://localhost:${port}`));
+}

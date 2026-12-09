@@ -1,0 +1,13 @@
+{
+  "name": "daymark-attendance-backend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "server": "node server.js",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "mysql2": "^3.26.1"
+  }
+}

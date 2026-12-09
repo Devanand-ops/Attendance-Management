@@ -35,5 +35,17 @@ CREATE TABLE IF NOT EXISTS work_schedule (
   check_out_time TIME NOT NULL
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  token_hash CHAR(64) PRIMARY KEY,
+  role VARCHAR(16) NOT NULL,
+  username VARCHAR(255) NOT NULL,
+  display_name VARCHAR(255) NOT NULL,
+  employee_id CHAR(36) NULL,
+  must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+  expires_at DATETIME NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY auth_sessions_expiry (expires_at)
+) ENGINE=InnoDB;
+
 INSERT IGNORE INTO work_schedule (id, check_in_time, check_out_time)
 VALUES (1, '09:00:00', '17:00:00');
