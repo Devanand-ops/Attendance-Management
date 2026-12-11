@@ -2,13 +2,15 @@ import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from
 import { readFileSync } from "node:fs";
 import { getPool } from "./db.js";
 
-try {
-  const envText = readFileSync(new URL("../.env", import.meta.url), "utf8");
-  for (const line of envText.split(/\r?\n/)) {
-    const match = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
-    if (match && process.env[match[1]] === undefined) process.env[match[1]] = match[2].replace(/^(\"|')(.+)\1$/, "$2");
+if (!process.env.VERCEL) {
+  try {
+    const envText = readFileSync(new URL("../.env", import.meta.url), "utf8");
+    for (const line of envText.split(/\r?\n/)) {
+      const match = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
+      if (match && process.env[match[1]] === undefined) process.env[match[1]] = match[2].replace(/^(\"|')(.+)\1$/, "$2");
+    }
+  } catch (error) { if (error.code !== "ENOENT") throw error; }
   }
-} catch (error) { if (error.code !== "ENOENT") throw error; }
 
 const db = getPool();
 await db.query("SELECT 1");
