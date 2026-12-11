@@ -27,7 +27,7 @@ Run `npm run build` to create a production frontend build in `frontend/dist/`.
 The frontend uses same-origin `/api/...` requests. Netlify proxies those requests to the Vercel API so the browser can keep using the secure session cookie.
 
 1. Create a managed MySQL database that accepts remote connections. Run `backend/schema.sql` against it, including the `auth_sessions` table. The local MySQL user in the setup example is only for local development; create a database user permitted to connect from your Vercel deployment.
-2. Import this GitHub repository into Vercel. Set **Root Directory** to `backend` and **Framework Preset** to Other. The API function is in `backend/api/[...path].js`.
+2. Import this GitHub repository into Vercel. In **Settings -> Build and Deployment**, set **Root Directory** to `backend` and **Framework Preset** to Other. Use `npm install` as the install command and `npm run build` as the build command; leave the output directory empty. The API function is in `backend/api/[...path].js`, and `backend/package-lock.json` locks its dependencies.
 3. In Vercel project settings, add `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` using the managed database values. Set `DB_SSL=true` if your database provider requires TLS. Apply them to Production and redeploy.
 4. Open `https://YOUR-VERCEL-PROJECT.vercel.app/api/health`. It should return JSON containing `"ok":true`.
 5. Copy the Vercel project URL. In `netlify.toml`, replace `REPLACE-WITH-YOUR-VERCEL-PROJECT` with the Vercel project name, leaving `.vercel.app` in place. For a custom Vercel domain, replace the entire target host instead.

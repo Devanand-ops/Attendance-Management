@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "build": "node --check api-app.js && node --check \"api/[...path].js\"",
     "server": "node server.js",
     "start": "node server.js"
   },
