@@ -30,8 +30,8 @@ The frontend uses same-origin `/api/...` requests. Netlify proxies those request
 2. Import this GitHub repository into Vercel. In **Settings -> Build and Deployment**, set **Root Directory** to `backend` and **Framework Preset** to Other. Use `npm install` as the install command and `npm run build` as the build command; leave the output directory empty. The API function is in `backend/api/[...path].js`, and `backend/package-lock.json` locks its dependencies.
 3. In Vercel project settings, add `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` using the managed database values. Set `DB_SSL=true` if your database provider requires TLS. Apply them to Production and redeploy.
 4. Open `https://YOUR-VERCEL-PROJECT.vercel.app/api/health`. It should return JSON containing `"ok":true`.
-5. Copy the Vercel project URL. In `netlify.toml`, replace `REPLACE-WITH-YOUR-VERCEL-PROJECT` with the Vercel project name, leaving `.vercel.app` in place. For a custom Vercel domain, replace the entire target host instead.
-6. Import the same GitHub repository into Netlify from the repository root. `netlify.toml` builds the `frontend` workspace, publishes `frontend/dist`, and proxies `/api/*` to Vercel. Deploy the site.
+5. In the Netlify site settings, add `VERCEL_API_HOST` as a build environment variable. Set it to the Vercel API hostname only, such as `daymark-api.vercel.app` (no `https://` or path). For a custom Vercel domain, use that hostname instead. Keep it available to the Production and Deploy Previews contexts if you use previews.
+6. Import the same GitHub repository into Netlify from the repository root. `netlify.toml` builds the `frontend` workspace, publishes `frontend/dist`, and proxies `/api/*` to the configured Vercel host. Deploy the site. Future pushes to the connected GitHub branch will trigger new deployments on both providers.
 7. Open `https://YOUR-NETLIFY-SITE.netlify.app/api/health`. It should return the same JSON. Then open the site and create the first admin account.
 
 Keep database credentials in Vercel environment variables only. Never commit `.env` or put database credentials in Netlify's frontend variables.

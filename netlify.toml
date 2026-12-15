@@ -1,10 +1,10 @@
 [build]
-  command = "npm run build --workspace frontend"
+  command = "sed -i \"s|VERCEL_API_HOST_PLACEHOLDER|${VERCEL_API_HOST}|g\" netlify.toml && npm run build --workspace frontend"
   publish = "frontend/dist"
 
 [[redirects]]
   from = "/api/*"
-  to = "https://REPLACE-WITH-YOUR-VERCEL-PROJECT.vercel.app/api/:splat"
+  to = "https://VERCEL_API_HOST_PLACEHOLDER/api/:splat"
   status = 200
   force = true
 
