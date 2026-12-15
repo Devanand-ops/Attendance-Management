@@ -8,3 +8,6 @@ appengine-generated/
 
 .vercel
 .env*
+
+# TypeScript build cache
+*.tsbuildinfo
