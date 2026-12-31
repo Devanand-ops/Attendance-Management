@@ -60,8 +60,28 @@ function formatLiveClock(date: Date) {
 function formatTime12(hhmm: string) {
   const [h, m] = hhmm.split(":").map(Number);
   if (Number.isNaN(h) || Number.isNaN(m)) return hhmm;
-  return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(2000, 0, 1, h, m));
+  const period = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 || 12;
+  return `${h12}:${String(m).padStart(2, "0")} ${period}`;
 }
+
+function to12HourParts(hhmm: string): { hour: number; minute: number; period: "AM" | "PM" } {
+  const [rawH, rawM] = hhmm.split(":").map(Number);
+  const h24 = Number.isFinite(rawH) ? Math.min(23, Math.max(0, rawH)) : 9;
+  const minute = Number.isFinite(rawM) ? Math.min(59, Math.max(0, rawM)) : 0;
+  const period: "AM" | "PM" = h24 >= 12 ? "PM" : "AM";
+  const hour = h24 % 12 || 12;
+  return { hour, minute, period };
+}
+
+function to24HourString(hour: number, minute: number, period: "AM" | "PM"): string {
+  let h24 = hour % 12;
+  if (period === "PM") h24 += 12;
+  return `${String(h24).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
+const HOURS_12 = Array.from({ length: 12 }, (_, i) => i + 1);
+const MINUTES_60 = Array.from({ length: 60 }, (_, i) => i);
 
 function welcomeMessage(selectedDate: string): ChatMessage {
   return {
@@ -85,7 +105,9 @@ export default function AdminChatbot({
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [timingOpen, setTimingOpen] = useState(false);
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
-  const [scheduleTime, setScheduleTime] = useState("09:00");
+  const [scheduleHour, setScheduleHour] = useState(9);
+  const [scheduleMinute, setScheduleMinute] = useState(0);
+  const [schedulePeriod, setSchedulePeriod] = useState<"AM" | "PM">("AM");
   const [savedSchedule, setSavedSchedule] = useState<TrainSchedule | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [ragStatus, setRagStatus] = useState<RagStatus | null>(null);
@@ -117,7 +139,10 @@ export default function AdminChatbot({
           if (status.schedule) {
             setSavedSchedule(status.schedule);
             setScheduleEnabled(status.schedule.enabled);
-            setScheduleTime(status.schedule.trainTime || "09:00");
+            const parts = to12HourParts(status.schedule.trainTime || "09:00");
+            setScheduleHour(parts.hour);
+            setScheduleMinute(parts.minute);
+            setSchedulePeriod(parts.period);
           }
         })
         .catch(() => {
@@ -137,19 +162,23 @@ export default function AdminChatbot({
     if (savingSchedule) return;
     setSavingSchedule(true);
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const trainTime = to24HourString(scheduleHour, scheduleMinute, schedulePeriod);
     try {
       const res = await requestApi<{ ok: boolean; schedule: TrainSchedule }>("admin/chat/schedule", {
         method: "PUT",
         body: JSON.stringify({
           enabled: scheduleEnabled,
-          trainTime: scheduleTime,
+          trainTime,
           tzOffsetMinutes: new Date().getTimezoneOffset(),
           timeZone,
         }),
       });
       setSavedSchedule(res.schedule);
       setScheduleEnabled(res.schedule.enabled);
-      setScheduleTime(res.schedule.trainTime);
+      const parts = to12HourParts(res.schedule.trainTime);
+      setScheduleHour(parts.hour);
+      setScheduleMinute(parts.minute);
+      setSchedulePeriod(parts.period);
       setTimingOpen(false);
       setMessages((prev) => [
         ...prev,
@@ -381,16 +410,48 @@ export default function AdminChatbot({
                     checked={scheduleEnabled}
                     onChange={(e) => setScheduleEnabled(e.target.checked)}
                   />
-                  <span>Train daily at</span>
+                  <span>Daily at</span>
                 </label>
-                <input
-                  type="time"
-                  className="admin-timing-input"
-                  value={scheduleTime}
-                  onChange={(e) => setScheduleTime(e.target.value)}
-                  required
-                  aria-label="Daily training time"
-                />
+                <div className="admin-timing-picker" role="group" aria-label="Daily training time">
+                  <select
+                    className="admin-timing-select"
+                    value={scheduleHour}
+                    onChange={(e) => setScheduleHour(Number(e.target.value))}
+                    aria-label="Hour"
+                  >
+                    {HOURS_12.map((h) => (
+                      <option key={h} value={h}>
+                        {String(h).padStart(2, "0")}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="admin-timing-colon">:</span>
+                  <select
+                    className="admin-timing-select"
+                    value={scheduleMinute}
+                    onChange={(e) => setScheduleMinute(Number(e.target.value))}
+                    aria-label="Minute"
+                  >
+                    {MINUTES_60.map((m) => (
+                      <option key={m} value={m}>
+                        {String(m).padStart(2, "0")}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="admin-ampm-group" role="group" aria-label="AM or PM">
+                    {(["AM", "PM"] as const).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        className={`admin-ampm-btn${schedulePeriod === p ? " active" : ""}`}
+                        aria-pressed={schedulePeriod === p}
+                        onClick={() => setSchedulePeriod(p)}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <button type="submit" className="button button-primary admin-timing-save" disabled={savingSchedule}>
                   <Check size={13} />
                   <span>{savingSchedule ? "Saving…" : "Save"}</span>

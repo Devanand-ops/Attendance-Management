@@ -758,13 +758,14 @@ tr:hover td { background: #ffffff05; }
 .admin-timing-form {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 7px;
   padding: 6px 14px 10px;
 }
 .admin-timing-check {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   color: #cdd7e7;
   font-size: 11px;
   cursor: pointer;
@@ -773,15 +774,48 @@ tr:hover td { background: #ffffff05; }
   accent-color: #7668f2;
   cursor: pointer;
 }
-.admin-timing-input {
+.admin-timing-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.admin-timing-select {
   height: 29px;
-  padding: 0 8px;
+  padding: 0 5px;
   border: 1px solid #2e3e58;
   border-radius: 6px;
   background: #0a1220;
   color: #e6ecf6;
-  color-scheme: dark;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  outline: 0;
+}
+.admin-timing-select:focus {
+  border-color: #8578f6;
+}
+.admin-timing-colon {
+  color: #8592a8;
+  font-weight: 700;
+}
+.admin-ampm-group {
+  display: inline-flex;
+  border: 1px solid #2e3e58;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0a1220;
+}
+.admin-ampm-btn {
+  height: 27px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: #8b98ae;
+  font-size: 10px;
+  font-weight: 700;
+}
+.admin-ampm-btn.active {
+  background: #7162ec;
+  color: #fff;
 }
 .admin-timing-save {
   margin-left: auto;
