@@ -602,9 +602,13 @@ tr:hover td { background: #ffffff05; }
   font-weight: 500;
   transition: background .15s, border-color .15s;
 }
-.chat-chip:hover {
+.chat-chip:hover:not(:disabled) {
   background: #22264a;
   border-color: #7e70f4;
+}
+.chat-chip:disabled {
+  opacity: .55;
+  cursor: not-allowed;
 }
 .admin-chat-form {
   display: flex;

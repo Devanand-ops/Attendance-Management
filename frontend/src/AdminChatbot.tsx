@@ -115,9 +115,6 @@ export default function AdminChatbot({
     inputRef.current?.focus();
   }
 
-  const latestSuggestions =
-    [...messages].reverse().find((m) => m.sender === "assistant" && m.suggestions?.length)?.suggestions ?? [];
-
   return (
     <div className="admin-chat-root" aria-live="polite">
       {open && (
@@ -173,20 +170,19 @@ export default function AdminChatbot({
             )}
           </div>
 
-          {latestSuggestions.length > 0 && !sending && (
-            <div className="admin-chat-suggestions" aria-label="Suggested questions">
-              {latestSuggestions.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  className="chat-chip"
-                  onClick={() => void ask(item)}
-                >
-                  {item}
-                </button>
-              ))}
-            </div>
-          )}
+          <div className="admin-chat-suggestions" aria-label="Predefined questions">
+            {INITIAL_SUGGESTIONS.map((item) => (
+              <button
+                key={item}
+                type="button"
+                className="chat-chip"
+                disabled={sending}
+                onClick={() => void ask(item)}
+              >
+                {item}
+              </button>
+            ))}
+          </div>
 
           <form className="admin-chat-form" onSubmit={handleSubmit}>
             <input
