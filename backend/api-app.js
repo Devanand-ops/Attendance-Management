@@ -15,7 +15,16 @@ if (!process.env.VERCEL) {
 }
 
 const db = getPool();
-await db.query("SELECT 1");
+for (let attempt = 1; ; attempt += 1) {
+  try {
+    await db.query("SELECT 1");
+    break;
+  } catch (error) {
+    if (attempt >= 5) throw error;
+    console.warn(`Waiting for MySQL (attempt ${attempt}/5): ${error.message}`);
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+}
 for (const table of ["admin_users", "employees", "attendance", "work_schedule"]) await db.query(`SELECT id FROM ${table} LIMIT 0`);
 await db.query("SELECT token_hash FROM auth_sessions LIMIT 0");
 const [flagColumn] = await db.execute("SHOW COLUMNS FROM employees LIKE 'must_change_password'");

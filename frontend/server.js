@@ -36,6 +36,7 @@ function proxyApi(req, res, requestUrl) {
   const upstreamPath = `${apiTarget.pathname.replace(/\/$/, "")}${requestUrl.pathname}${requestUrl.search}`;
   const isHttps = apiTarget.protocol === "https:";
   const headers = { ...req.headers, host: apiTarget.host };
+  delete headers.connection;
   if (!headers["x-forwarded-proto"]) {
     headers["x-forwarded-proto"] = req.socket.encrypted ? "https" : "http";
   }
@@ -53,7 +54,13 @@ function proxyApi(req, res, requestUrl) {
       const responseHeaders = { ...upstreamRes.headers };
       delete responseHeaders["transfer-encoding"];
       delete responseHeaders.connection;
-      res.writeHead(upstreamRes.statusCode || 502, responseHeaders);
+      if (!res.headersSent) {
+        res.writeHead(upstreamRes.statusCode || 502, responseHeaders);
+      }
+      upstreamRes.on("error", (error) => {
+        console.error("API upstream response error:", error.message);
+        if (!res.writableEnded) res.end();
+      });
       upstreamRes.pipe(res);
     },
   );
@@ -63,7 +70,17 @@ function proxyApi(req, res, requestUrl) {
     if (!res.headersSent) {
       res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
     }
-    res.end(JSON.stringify({ error: "Upstream API is unavailable." }));
+    if (!res.writableEnded) {
+      res.end(JSON.stringify({ error: "Upstream API is unavailable." }));
+    }
+  });
+
+  req.on("error", () => {
+    upstreamReq.destroy();
+  });
+
+  res.on("close", () => {
+    if (!res.writableEnded) upstreamReq.destroy();
   });
 
   req.pipe(upstreamReq);
@@ -81,44 +98,67 @@ function sendFile(res, filePath, method, cacheControl) {
     res.end();
     return;
   }
-  createReadStream(filePath).pipe(res);
+  const stream = createReadStream(filePath);
+  stream.on("error", (error) => {
+    console.error("Static file read error:", error.message);
+    if (!res.writableEnded) res.end();
+  });
+  stream.pipe(res);
 }
 
-createServer((req, res) => {
-  const requestUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-  if (requestUrl.pathname === "/api" || requestUrl.pathname.startsWith("/api/")) {
-    proxyApi(req, res, requestUrl);
-    return;
-  }
-
-  if (req.method !== "GET" && req.method !== "HEAD") {
-    res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end("Method Not Allowed");
-    return;
-  }
-
-  let decodedPath;
+const server = createServer((req, res) => {
   try {
-    decodedPath = decodeURIComponent(requestUrl.pathname).replace(/^\/+/, "");
-  } catch {
-    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end("Bad Request");
-    return;
-  }
-  const candidate = path.resolve(distDir, decodedPath || "index.html");
-  if ((candidate === distDir || candidate.startsWith(`${distDir}${path.sep}`)) && existsSync(candidate) && statSync(candidate).isFile()) {
-    const cache = decodedPath.startsWith("assets/") ? "public, max-age=31536000, immutable" : "no-cache";
-    sendFile(res, candidate, req.method, cache);
-    return;
-  }
+    const requestUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    if (requestUrl.pathname === "/api" || requestUrl.pathname.startsWith("/api/")) {
+      proxyApi(req, res, requestUrl);
+      return;
+    }
 
-  const indexPath = path.join(distDir, "index.html");
-  if (!existsSync(indexPath)) {
-    res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end("Frontend build not found. Run npm run build first.");
-    return;
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Method Not Allowed");
+      return;
+    }
+
+    let decodedPath;
+    try {
+      decodedPath = decodeURIComponent(requestUrl.pathname).replace(/^\/+/, "");
+    } catch {
+      res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Bad Request");
+      return;
+    }
+
+    const candidate = path.resolve(distDir, decodedPath || "index.html");
+    if ((candidate === distDir || candidate.startsWith(`${distDir}${path.sep}`)) && existsSync(candidate) && statSync(candidate).isFile()) {
+      const cache = decodedPath.startsWith("assets/") ? "public, max-age=31536000, immutable" : "no-cache";
+      sendFile(res, candidate, req.method, cache);
+      return;
+    }
+
+    const indexPath = path.join(distDir, "index.html");
+    if (!existsSync(indexPath)) {
+      res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Frontend build not found. Run npm run build first.");
+      return;
+    }
+    sendFile(res, indexPath, req.method, "no-cache");
+  } catch (error) {
+    console.error("Frontend server error:", error.message);
+    if (!res.headersSent) {
+      res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+    }
+    if (!res.writableEnded) res.end("Bad Request");
   }
-  sendFile(res, indexPath, req.method, "no-cache");
-}).listen(port, "0.0.0.0", () => {
+});
+
+server.listen(port, "0.0.0.0", () => {
   console.log(`Daymark frontend listening on port ${port} (API -> ${apiTarget.origin})`);
 });
+
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  process.on(signal, () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  });
+}
