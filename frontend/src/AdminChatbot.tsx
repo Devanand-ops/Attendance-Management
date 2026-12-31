@@ -1,18 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { Bot, MessageSquare, RotateCcw, Send, ShieldCheck, X } from "lucide-react";
+import { Bot, Database, MessageSquare, RefreshCw, RotateCcw, Send, ShieldCheck, X } from "lucide-react";
 
 type ChatMessage = {
   id: string;
   sender: "user" | "assistant";
   text: string;
-  suggestions?: string[];
   error?: boolean;
+};
+
+type RagStatus = {
+  trained: boolean;
+  trainedAt: string | null;
+  chunkCount: number;
+  employeeCount: number;
+  attendanceCount: number;
+  embeddingModel: string | null;
 };
 
 type AdminChatResponse = {
   reply: string;
-  suggestions?: string[];
+  trainedAt?: string | null;
+  chunkCount?: number;
 };
 
 const INITIAL_SUGGESTIONS = [
@@ -24,12 +33,16 @@ const INITIAL_SUGGESTIONS = [
   "Work schedule",
 ];
 
+function formatTrainedTime(iso: string | null) {
+  if (!iso) return "";
+  return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+}
+
 function welcomeMessage(selectedDate: string): ChatMessage {
   return {
     id: "welcome",
     sender: "assistant",
-    text: `Hi! I'm the Daymark Admin Assistant. Ask me about attendance for ${selectedDate}, late arrivals, absent employees, open shifts, overtime, or employee details.`,
-    suggestions: INITIAL_SUGGESTIONS,
+    text: `Hi! I'm the Daymark Admin Assistant powered by RAG. Click Train to index your latest employees, attendance, and schedule data (${selectedDate}), then ask me anything.`,
   };
 }
 
@@ -43,6 +56,8 @@ export default function AdminChatbot({
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [training, setTraining] = useState(false);
+  const [ragStatus, setRagStatus] = useState<RagStatus | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>(() => [welcomeMessage(selectedDate)]);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -53,9 +68,60 @@ export default function AdminChatbot({
     inputRef.current?.focus();
   }, [open, messages.length]);
 
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    requestApi<RagStatus>("admin/chat/status")
+      .then((status) => {
+        if (!cancelled) setRagStatus(status);
+      })
+      .catch(() => {
+        /* ignore initial status check error */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, requestApi]);
+
+  async function trainModel() {
+    if (training || sending) return;
+    setTraining(true);
+    try {
+      const result = await requestApi<RagStatus>("admin/chat/train", {
+        method: "POST",
+        body: JSON.stringify({
+          date: selectedDate,
+          tzOffsetMinutes: new Date().getTimezoneOffset(),
+        }),
+      });
+      setRagStatus(result);
+      const embedInfo = result.embeddingModel ? ` using ${result.embeddingModel} embeddings` : "";
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `t-${Date.now()}`,
+          sender: "assistant",
+          text: `Training complete! Indexed ${result.chunkCount} RAG chunk(s) from ${result.employeeCount} employee(s) and ${result.attendanceCount} attendance record(s)${embedInfo}.`,
+        },
+      ]);
+    } catch (error) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `te-${Date.now()}`,
+          sender: "assistant",
+          text: (error as Error).message || "Failed to train RAG index.",
+          error: true,
+        },
+      ]);
+    } finally {
+      setTraining(false);
+    }
+  }
+
   async function ask(text: string) {
     const trimmed = text.trim();
-    if (!trimmed || sending) return;
+    if (!trimmed || sending || training) return;
 
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
@@ -80,13 +146,22 @@ export default function AdminChatbot({
           history,
         }),
       });
+      if (data.trainedAt) {
+        setRagStatus((prev) => ({
+          trained: true,
+          trainedAt: data.trainedAt ?? prev?.trainedAt ?? null,
+          chunkCount: data.chunkCount ?? prev?.chunkCount ?? 0,
+          employeeCount: prev?.employeeCount ?? 0,
+          attendanceCount: prev?.attendanceCount ?? 0,
+          embeddingModel: prev?.embeddingModel ?? null,
+        }));
+      }
       setMessages((prev) => [
         ...prev,
         {
           id: `a-${Date.now()}`,
           sender: "assistant",
           text: data.reply,
-          suggestions: data.suggestions,
         },
       ]);
     } catch (error) {
@@ -115,6 +190,12 @@ export default function AdminChatbot({
     inputRef.current?.focus();
   }
 
+  const statusText = training
+    ? "Training RAG index…"
+    : ragStatus?.trained
+      ? `RAG trained · ${ragStatus.chunkCount} chunks · ${formatTrainedTime(ragStatus.trainedAt)}`
+      : `Viewing ${selectedDate} · Click Train`;
+
   return (
     <div className="admin-chat-root" aria-live="polite">
       {open && (
@@ -132,10 +213,20 @@ export default function AdminChatbot({
                     Admin only
                   </span>
                 </div>
-                <span>Viewing {selectedDate}</span>
+                <span>{statusText}</span>
               </div>
             </div>
             <div className="admin-chat-header-actions">
+              <button
+                type="button"
+                className="admin-train-btn"
+                onClick={() => void trainModel()}
+                disabled={training || sending}
+                title="Train RAG model with current MySQL data"
+              >
+                {training ? <RefreshCw size={13} className="spin" /> : <Database size={13} />}
+                <span>{training ? "Training…" : "Train"}</span>
+              </button>
               <button
                 type="button"
                 className="icon-button"
@@ -163,9 +254,11 @@ export default function AdminChatbot({
                 <div className={`chat-bubble ${msg.sender}${msg.error ? " error" : ""}`}>{msg.text}</div>
               </div>
             ))}
-            {sending && (
+            {(sending || training) && (
               <div className="chat-bubble-row assistant">
-                <div className="chat-bubble assistant typing">Checking MySQL records…</div>
+                <div className="chat-bubble assistant typing">
+                  {training ? "Indexing employees & attendance into RAG…" : "Retrieving RAG context…"}
+                </div>
               </div>
             )}
           </div>
@@ -176,7 +269,7 @@ export default function AdminChatbot({
                 key={item}
                 type="button"
                 className="chat-chip"
-                disabled={sending}
+                disabled={sending || training}
                 onClick={() => void ask(item)}
               >
                 {item}
@@ -193,12 +286,12 @@ export default function AdminChatbot({
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask about attendance, late staff, hours…"
               aria-label="Ask the admin assistant"
-              disabled={sending}
+              disabled={sending || training}
             />
             <button
               type="submit"
               className="button button-primary admin-chat-send"
-              disabled={sending || !input.trim()}
+              disabled={sending || training || !input.trim()}
               aria-label="Send message"
             >
               <Send size={15} />

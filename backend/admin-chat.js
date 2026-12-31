@@ -1,3 +1,5 @@
+import { loadRagIndex, retrieveRelevantChunks, trainAdminRag } from "./admin-rag.js";
+
 function formatClock(isoString, tzOffsetMinutes) {
   if (!isoString) return "—";
   const localMs = Date.parse(isoString) - tzOffsetMinutes * 60000;
@@ -93,10 +95,10 @@ async function resolveGeminiModel(apiKey) {
         .map((m) => m.name.replace(/^models\//, ""));
 
       const preferred =
-        candidates.find((name) => name === "gemini-flash-latest") ||
         candidates.find((name) => name === "gemini-3.5-flash-lite") ||
         candidates.find((name) => name === "gemini-flash-lite-latest") ||
         candidates.find((name) => /^gemini-3\./i.test(name)) ||
+        candidates.find((name) => name === "gemini-flash-latest") ||
         candidates[0];
       if (preferred) {
         cachedFlashModel = preferred;
@@ -107,55 +109,10 @@ async function resolveGeminiModel(apiKey) {
     // Fall back to default model name if listing models fails.
   }
 
-  return "gemini-flash-latest";
+  return "gemini-3.5-flash-lite";
 }
 
-function buildWorkspaceContext({ employees, records, employeeById, schedule, targetDate, offset }) {
-  const dayRecords = records.filter((r) => r.date === targetDate);
-  const dayByEmployee = new Map(dayRecords.map((r) => [r.employeeId, r]));
-
-  const employeeLines = employees.length
-    ? employees
-        .map((e) => {
-          const rec = dayByEmployee.get(e.id);
-          const status = !rec ? "Not started" : rec.exitAt ? "Completed" : "On site";
-          return `- ${e.name} | dept: ${e.department} | email: ${e.email} | cardId: ${e.cardId} | status on ${targetDate}: ${status}`;
-        })
-        .join("\n")
-    : "(none)";
-
-  const recentLines = records.length
-    ? records
-        .slice(0, 150)
-        .map((r) => {
-          const emp = employeeById.get(r.employeeId);
-          const late = minutesAfterScheduled(r.entryAt, r.date, schedule.checkInTime, offset);
-          const worked = r.exitAt
-            ? Math.max(0, Math.round((Date.parse(r.exitAt) - Date.parse(r.entryAt)) / 60000))
-            : null;
-          const extra = r.exitAt
-            ? minutesAfterScheduled(r.exitAt, r.date, schedule.checkOutTime, offset)
-            : 0;
-          const netExtra = r.exitAt ? Math.max(0, extra - late) : 0;
-          return `- ${r.date} | ${emp?.name ?? "Unknown"} (${emp?.department ?? "—"}) | in: ${formatClock(r.entryAt, offset)} | out: ${r.exitAt ? formatClock(r.exitAt, offset) : "still on site"} | late: ${late}m | worked: ${worked !== null ? minutesLabel(worked) : "in progress"} | netExtra: ${minutesLabel(netExtra)}`;
-        })
-        .join("\n")
-    : "(none)";
-
-  return [
-    `Selected date in admin view: ${targetDate}`,
-    `Work schedule: check-in ${formatScheduleTime(schedule.checkInTime)}, check-out ${formatScheduleTime(schedule.checkOutTime)}`,
-    `Total employees: ${employees.length}`,
-    "",
-    "Employees:",
-    employeeLines,
-    "",
-    "Attendance records (newest first, max 150):",
-    recentLines,
-  ].join("\n");
-}
-
-async function askGemini({ apiKey, message, history, workspaceContext }) {
+async function askGeminiWithRag({ apiKey, message, history, retrievedChunks, trainedAt, targetDate }) {
   const model = await resolveGeminiModel(apiKey);
   const contents = [];
 
@@ -170,6 +127,10 @@ async function askGemini({ apiKey, message, history, workspaceContext }) {
   }
   contents.push({ role: "user", parts: [{ text: message }] });
 
+  const ragContext = retrievedChunks
+    .map((chunk, i) => `### [Doc ${i + 1}] ${chunk.title}\n${chunk.content}`)
+    .join("\n\n");
+
   const payload = {
     systemInstruction: {
       parts: [
@@ -177,12 +138,13 @@ async function askGemini({ apiKey, message, history, workspaceContext }) {
           text: [
             "You are the Daymark Admin Assistant inside an employee attendance management web app.",
             "Only workspace admins can access this chat.",
-            "Answer clearly, concisely, and accurately using the live MySQL workspace data below.",
-            "Never invent employees, attendance records, dates, or times. If data is missing, say so plainly.",
+            "Answer the admin's question using the retrieved RAG knowledge chunks below.",
+            "Never invent employees, attendance records, dates, or times. If the retrieved data does not contain the requested info, say so and suggest clicking Train if new records were added recently.",
             "Keep formatting clean for a compact chat panel (short bullet points, plain text, no wide markdown tables).",
+            `Selected date in admin view: ${targetDate}. RAG index last trained: ${trainedAt || "just now"}.`,
             "",
-            "LIVE MYSQL WORKSPACE DATA:",
-            workspaceContext,
+            "RETRIEVED RAG CONTEXT:",
+            ragContext,
           ].join("\n"),
         },
       ],
@@ -190,7 +152,7 @@ async function askGemini({ apiKey, message, history, workspaceContext }) {
     contents,
     generationConfig: {
       temperature: 0.2,
-      maxOutputTokens: 600,
+      maxOutputTokens: 650,
     },
   };
 
@@ -203,6 +165,7 @@ async function askGemini({ apiKey, message, history, workspaceContext }) {
         "x-goog-api-key": apiKey,
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(20000),
     },
   );
 
@@ -219,6 +182,7 @@ async function askGemini({ apiKey, message, history, workspaceContext }) {
             "x-goog-api-key": apiKey,
           },
           body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(20000),
         },
       );
     }
@@ -258,10 +222,10 @@ function answerFromSqlRules({ cleanMessage, lower, employees, records, employeeB
   if (/^(hi|hello|hey|help)\b|\bwhat can you do\b|\bcommands?\b/i.test(lower)) {
     return {
       reply: [
-        "Hi! I'm your Daymark Admin Assistant. I can answer questions using your live MySQL attendance and employee data:",
+        "Hi! I'm your Daymark Admin Assistant powered by RAG. Click Train anytime to index the latest employees and attendance records, then ask about:",
         "• Daily attendance summaries (e.g. \"Today's summary\" or \"2026-12-30 summary\")",
-        "• Late arrivals, absent staff, and open/unclosed shifts",
-        "• Hours worked, overtime / net extra time (daily or monthly)",
+        "• Late arrivals, absent staff, and open shifts",
+        "• Hours worked and net extra time (daily or monthly)",
         "• Employee lookups by name, email, card ID, or department",
         "• Current work schedule settings",
       ].join("\n"),
@@ -272,32 +236,20 @@ function answerFromSqlRules({ cleanMessage, lower, employees, records, employeeB
   if (/\b(schedule|shift hours|check[- ]?in time|check[- ]?out time|working hours)\b/i.test(lower)) {
     return {
       reply: `Current workspace schedule:\n• Check-in: ${formatScheduleTime(schedule.checkInTime)}\n• Check-out: ${formatScheduleTime(schedule.checkOutTime)}\n\nYou can adjust this anytime from "Work schedule" in the top bar.`,
-      suggestions: ["Today's summary", "Who is late?", "Open shifts"],
+      suggestions: DEFAULT_SUGGESTIONS,
     };
   }
 
   if (/\b(not checked out|open shifts?|still (working|in|on site)|forgot to (punch|check) out|clocked in|on site|working now|present)\b/i.test(lower)) {
-    if (!employees.length) {
-      return { reply: "There are no employee accounts in the database yet.", suggestions: ["Work schedule"] };
-    }
+    if (!employees.length) return { reply: "There are no employee accounts in the database yet.", suggestions: DEFAULT_SUGGESTIONS };
     if (!clockedInNow.length) {
-      const openOlder = records.filter((r) => !r.exitAt && r.date !== targetDate);
-      const olderNote = openOlder.length
-        ? `\n\nNote: ${openOlder.length} older shift(s) from previous dates are still missing a check-out.`
-        : "";
-      return {
-        reply: `No employees are currently clocked in without a check-out on ${targetDate}.${olderNote}`,
-        suggestions: ["Today's summary", "Who is absent?", "Who is late?"],
-      };
+      return { reply: `No employees are currently clocked in without a check-out on ${targetDate}.`, suggestions: DEFAULT_SUGGESTIONS };
     }
     const lines = clockedInNow.map((r) => {
       const emp = employeeById.get(r.employeeId);
       return `• ${emp?.name ?? "Employee"} (${emp?.department ?? "—"}) — checked in at ${formatClock(r.entryAt, offset)}`;
     });
-    return {
-      reply: `Currently clocked in on ${targetDate} (${clockedInNow.length}):\n${lines.join("\n")}`,
-      suggestions: ["Today's summary", "Who is late?", "Who is absent?"],
-    };
+    return { reply: `Currently clocked in on ${targetDate} (${clockedInNow.length}):\n${lines.join("\n")}`, suggestions: DEFAULT_SUGGESTIONS };
   }
 
   if (/\b(late|tardy|delayed|arrived after)\b/i.test(lower)) {
@@ -306,34 +258,21 @@ function answerFromSqlRules({ cleanMessage, lower, employees, records, employeeB
         reply: dayRecords.length
           ? `Everyone who checked in on ${targetDate} arrived on time (by ${formatScheduleTime(schedule.checkInTime)}).`
           : `No check-ins recorded on ${targetDate} yet.`,
-        suggestions: ["Today's summary", "Who is absent?", "Open shifts"],
+        suggestions: DEFAULT_SUGGESTIONS,
       };
     }
     const lines = lateRecords.map(
       ({ employee, record, lateMinutes }) =>
         `• ${employee.name} (${employee.department}) — ${minutesLabel(lateMinutes)} late (in at ${formatClock(record.entryAt, offset)})`,
     );
-    return {
-      reply: `Late arrivals on ${targetDate} (${lateRecords.length}):\n${lines.join("\n")}`,
-      suggestions: ["Today's summary", "Who is absent?", "Extra time summary"],
-    };
+    return { reply: `Late arrivals on ${targetDate} (${lateRecords.length}):\n${lines.join("\n")}`, suggestions: DEFAULT_SUGGESTIONS };
   }
 
   if (/\b(absent|missing|not yet in|not started|didn'?t check in|no punch)\b/i.test(lower)) {
-    if (!employees.length) {
-      return { reply: "There are no employee accounts in the database yet.", suggestions: ["Work schedule"] };
-    }
-    if (!absentEmployees.length) {
-      return {
-        reply: `All ${employees.length} employee(s) have recorded a check-in on ${targetDate}.`,
-        suggestions: ["Today's summary", "Who is late?", "Open shifts"],
-      };
-    }
+    if (!employees.length) return { reply: "There are no employee accounts in the database yet.", suggestions: DEFAULT_SUGGESTIONS };
+    if (!absentEmployees.length) return { reply: `All ${employees.length} employee(s) have recorded a check-in on ${targetDate}.`, suggestions: DEFAULT_SUGGESTIONS };
     const lines = absentEmployees.map((e) => `• ${e.name} — ${e.department} (${e.email})`);
-    return {
-      reply: `Not yet checked in on ${targetDate} (${absentEmployees.length} of ${employees.length}):\n${lines.join("\n")}`,
-      suggestions: ["Today's summary", "Who is late?", "Open shifts"],
-    };
+    return { reply: `Not yet checked in on ${targetDate} (${absentEmployees.length} of ${employees.length}):\n${lines.join("\n")}`, suggestions: DEFAULT_SUGGESTIONS };
   }
 
   if (/\b(overtime|extra time|net extra|hours worked|worked longest|hours)\b/i.test(lower)) {
@@ -341,13 +280,7 @@ function answerFromSqlRules({ cleanMessage, lower, employees, records, employeeB
     const scopeRecords = isMonthly
       ? records.filter((r) => r.date.slice(0, 7) === targetMonth && r.exitAt)
       : completed;
-
-    if (!scopeRecords.length) {
-      return {
-        reply: `No completed shifts found for ${isMonthly ? targetMonth : targetDate}.`,
-        suggestions: ["Today's summary", "Open shifts", "Who is absent?"],
-      };
-    }
+    if (!scopeRecords.length) return { reply: `No completed shifts found for ${isMonthly ? targetMonth : targetDate}.`, suggestions: DEFAULT_SUGGESTIONS };
 
     const totals = new Map();
     for (const r of scopeRecords) {
@@ -356,33 +289,21 @@ function answerFromSqlRules({ cleanMessage, lower, employees, records, employeeB
       const extra = minutesAfterScheduled(r.exitAt, r.date, schedule.checkOutTime, offset);
       const netExtra = Math.max(0, extra - late);
       const prev = totals.get(r.employeeId) || { worked: 0, netExtra: 0, shifts: 0 };
-      totals.set(r.employeeId, {
-        worked: prev.worked + worked,
-        netExtra: prev.netExtra + netExtra,
-        shifts: prev.shifts + 1,
-      });
+      totals.set(r.employeeId, { worked: prev.worked + worked, netExtra: prev.netExtra + netExtra, shifts: prev.shifts + 1 });
     }
-
     const ranked = [...totals.entries()]
       .map(([empId, stats]) => ({ employee: employeeById.get(empId), ...stats }))
       .filter((item) => item.employee)
       .sort((a, b) => b.netExtra - a.netExtra || b.worked - a.worked)
       .slice(0, 8);
-
     const lines = ranked.map(
-      (item) =>
-        `• ${item.employee.name} — ${minutesLabel(item.worked)} worked (${item.shifts} shift${item.shifts === 1 ? "" : "s"}), ${minutesLabel(item.netExtra)} net extra`,
+      (item) => `• ${item.employee.name} — ${minutesLabel(item.worked)} worked (${item.shifts} shift${item.shifts === 1 ? "" : "s"}), ${minutesLabel(item.netExtra)} net extra`,
     );
-    return {
-      reply: `Hours & net extra time for ${isMonthly ? targetMonth : targetDate}:\n${lines.join("\n")}`,
-      suggestions: [isMonthly ? "Today's summary" : "Monthly extra time", "Who is late?"],
-    };
+    return { reply: `Hours & net extra time for ${isMonthly ? targetMonth : targetDate}:\n${lines.join("\n")}`, suggestions: DEFAULT_SUGGESTIONS };
   }
 
   if (/\b(department|departments|team breakdown|teams)\b/i.test(lower)) {
-    if (!employees.length) {
-      return { reply: "No employees are registered yet.", suggestions: ["Work schedule"] };
-    }
+    if (!employees.length) return { reply: "No employees are registered yet.", suggestions: DEFAULT_SUGGESTIONS };
     const groups = new Map();
     for (const emp of employees) {
       const rec = dayByEmployee.get(emp.id);
@@ -395,10 +316,7 @@ function answerFromSqlRules({ cleanMessage, lower, employees, records, employeeB
     const lines = [...groups.entries()].map(
       ([dept, g]) => `• ${dept}: ${g.total} employee${g.total === 1 ? "" : "s"} (${g.checkedIn} checked in, ${g.onSite} currently on site on ${targetDate})`,
     );
-    return {
-      reply: `Department breakdown (${groups.size}):\n${lines.join("\n")}`,
-      suggestions: ["Today's summary", "Who is absent?", "List all employees"],
-    };
+    return { reply: `Department breakdown (${groups.size}):\n${lines.join("\n")}`, suggestions: DEFAULT_SUGGESTIONS };
   }
 
   if (/\b(summary|overview|status|report|how many|stats|attendance)\b/i.test(lower) && !/\b(find|lookup|who is|about)\b/i.test(lower)) {
@@ -411,23 +329,7 @@ function answerFromSqlRules({ cleanMessage, lower, employees, records, employeeB
         `• Not yet in: ${absentEmployees.length}`,
         `• Late arrivals: ${lateRecords.length} (scheduled in: ${formatScheduleTime(schedule.checkInTime)})`,
       ].join("\n"),
-      suggestions: ["Who is late?", "Who is absent?", "Open shifts", "Department breakdown"],
-    };
-  }
-
-  if (/\b(list|all|show)\s+(all\s+)?employees\b|\bdirectory\b/i.test(lower)) {
-    if (!employees.length) {
-      return { reply: "No employee accounts have been added yet.", suggestions: ["Work schedule"] };
-    }
-    const lines = employees.slice(0, 15).map((e) => {
-      const rec = dayByEmployee.get(e.id);
-      const status = !rec ? "Not started" : rec.exitAt ? "Completed" : "On site";
-      return `• ${e.name} (${e.department}) · ${e.cardId} — ${status}`;
-    });
-    const extra = employees.length > 15 ? `\n…and ${employees.length - 15} more.` : "";
-    return {
-      reply: `Employees (${employees.length}) as of ${targetDate}:\n${lines.join("\n")}${extra}`,
-      suggestions: ["Department breakdown", "Today's summary", "Who is absent?"],
+      suggestions: DEFAULT_SUGGESTIONS,
     };
   }
 
@@ -449,22 +351,18 @@ function answerFromSqlRules({ cleanMessage, lower, employees, records, employeeB
           : `In ${formatClock(rec.entryAt, offset)}${rec.exitAt ? `, Out ${formatClock(rec.exitAt, offset)}` : " (still on site)"}`;
         return `• ${e.name} — ${e.department} · ${e.email} · Card ${e.cardId}\n  ${targetDate}: ${todayText} · Total records: ${totalShifts}`;
       });
-      return {
-        reply: `Matching employee record(s):\n${lines.join("\n")}`,
-        suggestions: ["Today's summary", "List all employees", "Department breakdown"],
-      };
+      return { reply: `Matching employee record(s):\n${lines.join("\n")}`, suggestions: DEFAULT_SUGGESTIONS };
     }
   }
 
   return {
-    reply: `I can look up live attendance and employee data for you, but I didn't quite catch "${cleanMessage}". Try asking about today's summary, late arrivals, absent staff, open shifts, overtime, departments, work schedule, or an employee's name/card ID.`,
+    reply: `I couldn't find a direct match for "${cleanMessage}". Click Train to refresh my RAG index, or try one of the predefined questions below.`,
     suggestions: DEFAULT_SUGGESTIONS,
   };
 }
 
 /**
- * Generates an admin-only response using Gemini AI (when GEMINI_API_KEY is set) grounded in live MySQL data,
- * falling back cleanly to deterministic MySQL query handling if no key is configured or the upstream call fails.
+ * Answers an admin question using RAG retrieval over the trained workspace index + Gemini generation.
  */
 export async function answerAdminQuestion(db, { message, date, tzOffsetMinutes = 0, history = [] }) {
   const cleanMessage = String(message || "").trim();
@@ -472,6 +370,45 @@ export async function answerAdminQuestion(db, { message, date, tzOffsetMinutes =
   const offset = Number.isFinite(Number(tzOffsetMinutes)) ? Number(tzOffsetMinutes) : 0;
   const targetDate = resolveTargetDate(cleanMessage, date, offset);
   const targetMonth = targetDate.slice(0, 7);
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+
+  let index = await loadRagIndex(db);
+  if (!index.trained || !index.chunks.length) {
+    const trained = await trainAdminRag(db, { date: targetDate, tzOffsetMinutes: offset });
+    index = await loadRagIndex(db);
+    if (!index.chunks.length && trained.chunkCount > 0) {
+      index = { ...trained, chunks: [] };
+    }
+  }
+
+  if (apiKey && index.chunks.length) {
+    try {
+      const retrievedChunks = await retrieveRelevantChunks(index, {
+        query: cleanMessage,
+        targetDate,
+        apiKey,
+        topK: 8,
+      });
+      const reply = await askGeminiWithRag({
+        apiKey,
+        message: cleanMessage,
+        history,
+        retrievedChunks,
+        trainedAt: index.trainedAt,
+        targetDate,
+      });
+      return {
+        reply,
+        suggestions: DEFAULT_SUGGESTIONS,
+        mode: "rag-gemini",
+        trainedAt: index.trainedAt,
+        chunkCount: index.chunkCount,
+        sources: retrievedChunks.map((c) => c.title),
+      };
+    } catch (error) {
+      console.error("Gemini RAG assistant fallback:", error.message);
+    }
+  }
 
   const [[employees], [attendanceRows], [scheduleRows]] = await Promise.all([
     db.execute("SELECT id, name, email, department, card_id AS cardId FROM employees ORDER BY name"),
@@ -489,24 +426,6 @@ export async function answerAdminQuestion(db, { message, date, tzOffsetMinutes =
     exitAt: toIsoUtc(r.exitAt),
   }));
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (apiKey) {
-    try {
-      const workspaceContext = buildWorkspaceContext({
-        employees,
-        records,
-        employeeById,
-        schedule,
-        targetDate,
-        offset,
-      });
-      const reply = await askGemini({ apiKey, message: cleanMessage, history, workspaceContext });
-      return { reply, suggestions: DEFAULT_SUGGESTIONS, mode: "gemini" };
-    } catch (error) {
-      console.error("Gemini assistant fallback:", error.message);
-    }
-  }
-
   return {
     ...answerFromSqlRules({
       cleanMessage,
@@ -519,6 +438,8 @@ export async function answerAdminQuestion(db, { message, date, tzOffsetMinutes =
       targetMonth,
       offset,
     }),
-    mode: "sql",
+    mode: "rag-sql",
+    trainedAt: index.trainedAt,
+    chunkCount: index.chunkCount,
   };
 }

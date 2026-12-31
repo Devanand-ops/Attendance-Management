@@ -47,5 +47,23 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
   KEY auth_sessions_expiry (expires_at)
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS rag_chunks (
+  id VARCHAR(128) PRIMARY KEY,
+  kind VARCHAR(32) NOT NULL,
+  title VARCHAR(255) NOT NULL,
+  content TEXT NOT NULL,
+  embedding LONGTEXT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS rag_metadata (
+  id TINYINT UNSIGNED PRIMARY KEY,
+  trained_at DATETIME NOT NULL,
+  chunk_count INT UNSIGNED NOT NULL DEFAULT 0,
+  employee_count INT UNSIGNED NOT NULL DEFAULT 0,
+  attendance_count INT UNSIGNED NOT NULL DEFAULT 0,
+  embedding_model VARCHAR(128) NULL
+) ENGINE=InnoDB;
+
 INSERT IGNORE INTO work_schedule (id, check_in_time, check_out_time)
 VALUES (1, '09:00:00', '17:00:00');

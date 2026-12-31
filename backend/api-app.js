@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { answerAdminQuestion } from "./admin-chat.js";
+import { getRagStatus, trainAdminRag } from "./admin-rag.js";
 import { getPool } from "./db.js";
 
 if (!process.env.VERCEL) {
@@ -133,6 +134,20 @@ export async function handleApiRequest(req, res) {
     }
     if (session.role === "employee" && session.mustChangePassword) return send(res, 403, { error: "Change your temporary password before continuing.", mustChangePassword: true });
 
+    if (req.method === "GET" && url.pathname === "/api/admin/chat/status") {
+      if (!admin) return send(res, 403, { error: "Only admin can view assistant status." });
+      const status = await getRagStatus(db);
+      return send(res, 200, status);
+    }
+    if (req.method === "POST" && url.pathname === "/api/admin/chat/train") {
+      if (!admin) return send(res, 403, { error: "Only admin can train the assistant." });
+      const input = await body(req);
+      const result = await trainAdminRag(db, {
+        date: typeof input.date === "string" ? input.date : undefined,
+        tzOffsetMinutes: input.tzOffsetMinutes,
+      });
+      return send(res, 200, result);
+    }
     if (req.method === "POST" && url.pathname === "/api/admin/chat") {
       if (!admin) return send(res, 403, { error: "Only admin can use the assistant." });
       const input = await body(req);

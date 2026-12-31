@@ -652,3 +652,33 @@ tr:hover td { background: #ffffff05; }
     bottom: 12px;
   }
 }
+
+.admin-train-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #48b8aa66;
+  border-radius: 7px;
+  background: linear-gradient(120deg, #1b3d46, #24254a);
+  color: #8eeedf;
+  font-size: 10.5px;
+  font-weight: 600;
+  transition: filter .15s, border-color .15s;
+}
+.admin-train-btn:hover:not(:disabled) {
+  filter: brightness(1.12);
+  border-color: #65e3d2;
+}
+.admin-train-btn:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+.spin {
+  animation: admin-chat-spin 1s linear infinite;
+}
+@keyframes admin-chat-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
