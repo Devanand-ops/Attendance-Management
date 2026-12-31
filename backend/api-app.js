@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { answerAdminQuestion } from "./admin-chat.js";
 import { getPool } from "./db.js";
 
 if (!process.env.VERCEL) {
@@ -131,6 +132,20 @@ export async function handleApiRequest(req, res) {
       return send(res, 200, { ok: true });
     }
     if (session.role === "employee" && session.mustChangePassword) return send(res, 403, { error: "Change your temporary password before continuing.", mustChangePassword: true });
+
+    if (req.method === "POST" && url.pathname === "/api/admin/chat") {
+      if (!admin) return send(res, 403, { error: "Only admin can use the assistant." });
+      const input = await body(req);
+      const message = typeof input.message === "string" ? input.message.trim() : "";
+      if (!message) return send(res, 400, { error: "Enter a message for the assistant." });
+      if (message.length > 500) return send(res, 400, { error: "Message must be 500 characters or fewer." });
+      const result = await answerAdminQuestion(db, {
+        message,
+        date: typeof input.date === "string" ? input.date : undefined,
+        tzOffsetMinutes: input.tzOffsetMinutes,
+      });
+      return send(res, 200, result);
+    }
 
     if (req.method === "GET" && url.pathname === "/api/settings") {
       const [rows] = await db.execute("SELECT TIME_FORMAT(check_in_time, '%H:%i') AS checkInTime, TIME_FORMAT(check_out_time, '%H:%i') AS checkOutTime FROM work_schedule WHERE id = 1");

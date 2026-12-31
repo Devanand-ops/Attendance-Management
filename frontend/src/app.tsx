@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { ArrowDownToLine, ArrowLeft, ArrowRight, CalendarDays, Check, Clock3, CreditCard, LayoutDashboard, LogIn, LogOut, Pencil, Plus, Search, Settings2, ShieldCheck, Trash2, Users, X } from "lucide-react";
+import AdminChatbot from "./AdminChatbot";
 
 type Role = "admin" | "employee";
 type Employee = { id: string; name: string; email: string; department: string; cardId: string; temporaryPassword?: string };
@@ -173,5 +174,6 @@ export default function App() {
   {employeeDialog && <EmployeeDialog employee={employeeDialog === "new" ? undefined : employeeDialog} onClose={() => setEmployeeDialog(null)} onSave={saveEmployee} />}
   {editingRecord && <AttendanceDialog record={editingRecord.record} employeeName={editingRecord.name} onClose={() => setEditingRecord(null)} onSave={saveRecord} />}
   {scheduleOpen && <ScheduleDialog value={schedule} onClose={() => setScheduleOpen(false)} onSave={saveSchedule} />}
+  {role === "admin" && <AdminChatbot selectedDate={selectedDate} requestApi={api} />}
   </div>;
 }
