@@ -70,32 +70,174 @@ const DEFAULT_SUGGESTIONS = [
   "Work schedule",
 ];
 
-/**
- * Generates an admin-only response grounded in live MySQL attendance, employee, and schedule tables.
- */
-export async function answerAdminQuestion(db, { message, date, tzOffsetMinutes = 0 }) {
-  const cleanMessage = String(message || "").trim();
-  const lower = cleanMessage.toLowerCase();
-  const offset = Number.isFinite(Number(tzOffsetMinutes)) ? Number(tzOffsetMinutes) : 0;
-  const targetDate = resolveTargetDate(cleanMessage, date, offset);
-  const targetMonth = targetDate.slice(0, 7);
+let cachedFlashModel = "";
 
-  const [[employees], [attendanceRows], [scheduleRows]] = await Promise.all([
-    db.execute("SELECT id, name, email, department, card_id AS cardId FROM employees ORDER BY name"),
-    db.execute("SELECT id, employee_id AS employeeId, work_date AS workDate, entry_at AS entryAt, exit_at AS exitAt FROM attendance ORDER BY work_date DESC, entry_at DESC"),
-    db.execute("SELECT TIME_FORMAT(check_in_time, '%H:%i') AS checkInTime, TIME_FORMAT(check_out_time, '%H:%i') AS checkOutTime FROM work_schedule WHERE id = 1"),
-  ]);
+async function resolveGeminiModel(apiKey) {
+  if (process.env.GEMINI_MODEL?.trim()) return process.env.GEMINI_MODEL.trim();
+  if (cachedFlashModel) return cachedFlashModel;
 
-  const schedule = scheduleRows[0] || { checkInTime: "09:00", checkOutTime: "17:00" };
-  const employeeById = new Map(employees.map((e) => [e.id, e]));
-  const records = attendanceRows.map((r) => ({
-    id: r.id,
-    employeeId: r.employeeId,
-    date: toDateStr(r.workDate),
-    entryAt: toIsoUtc(r.entryAt),
-    exitAt: toIsoUtc(r.exitAt),
-  }));
+  try {
+    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
+      headers: { "x-goog-api-key": apiKey },
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const candidates = (data.models || [])
+        .filter(
+          (m) =>
+            Array.isArray(m.supportedGenerationMethods) &&
+            m.supportedGenerationMethods.includes("generateContent") &&
+            /gemini.*flash/i.test(m.name) &&
+            !/thinking|image|audio|tts|robotics|computer-use/i.test(m.name),
+        )
+        .map((m) => m.name.replace(/^models\//, ""));
 
+      const preferred =
+        candidates.find((name) => /^gemini-\d+(\.\d+)?-flash$/i.test(name)) ||
+        candidates.find((name) => /flash-lite/i.test(name)) ||
+        candidates[0];
+      if (preferred) {
+        cachedFlashModel = preferred;
+        return preferred;
+      }
+    }
+  } catch {
+    // Fall back to default model name if listing models fails.
+  }
+
+  return "gemini-2.5-flash";
+}
+
+function buildWorkspaceContext({ employees, records, employeeById, schedule, targetDate, offset }) {
+  const dayRecords = records.filter((r) => r.date === targetDate);
+  const dayByEmployee = new Map(dayRecords.map((r) => [r.employeeId, r]));
+
+  const employeeLines = employees.length
+    ? employees
+        .map((e) => {
+          const rec = dayByEmployee.get(e.id);
+          const status = !rec ? "Not started" : rec.exitAt ? "Completed" : "On site";
+          return `- ${e.name} | dept: ${e.department} | email: ${e.email} | cardId: ${e.cardId} | status on ${targetDate}: ${status}`;
+        })
+        .join("\n")
+    : "(none)";
+
+  const recentLines = records.length
+    ? records
+        .slice(0, 150)
+        .map((r) => {
+          const emp = employeeById.get(r.employeeId);
+          const late = minutesAfterScheduled(r.entryAt, r.date, schedule.checkInTime, offset);
+          const worked = r.exitAt
+            ? Math.max(0, Math.round((Date.parse(r.exitAt) - Date.parse(r.entryAt)) / 60000))
+            : null;
+          const extra = r.exitAt
+            ? minutesAfterScheduled(r.exitAt, r.date, schedule.checkOutTime, offset)
+            : 0;
+          const netExtra = r.exitAt ? Math.max(0, extra - late) : 0;
+          return `- ${r.date} | ${emp?.name ?? "Unknown"} (${emp?.department ?? "—"}) | in: ${formatClock(r.entryAt, offset)} | out: ${r.exitAt ? formatClock(r.exitAt, offset) : "still on site"} | late: ${late}m | worked: ${worked !== null ? minutesLabel(worked) : "in progress"} | netExtra: ${minutesLabel(netExtra)}`;
+        })
+        .join("\n")
+    : "(none)";
+
+  return [
+    `Selected date in admin view: ${targetDate}`,
+    `Work schedule: check-in ${formatScheduleTime(schedule.checkInTime)}, check-out ${formatScheduleTime(schedule.checkOutTime)}`,
+    `Total employees: ${employees.length}`,
+    "",
+    "Employees:",
+    employeeLines,
+    "",
+    "Attendance records (newest first, max 150):",
+    recentLines,
+  ].join("\n");
+}
+
+async function askGemini({ apiKey, message, history, workspaceContext }) {
+  const model = await resolveGeminiModel(apiKey);
+  const contents = [];
+
+  if (Array.isArray(history)) {
+    for (const item of history.slice(-10)) {
+      if (!item || typeof item.text !== "string" || !item.text.trim()) continue;
+      contents.push({
+        role: item.sender === "assistant" ? "model" : "user",
+        parts: [{ text: item.text.trim().slice(0, 1000) }],
+      });
+    }
+  }
+  contents.push({ role: "user", parts: [{ text: message }] });
+
+  const payload = {
+    systemInstruction: {
+      parts: [
+        {
+          text: [
+            "You are the Daymark Admin Assistant inside an employee attendance management web app.",
+            "Only workspace admins can access this chat.",
+            "Answer clearly, concisely, and accurately using the live MySQL workspace data below.",
+            "Never invent employees, attendance records, dates, or times. If data is missing, say so plainly.",
+            "Keep formatting clean for a compact chat panel (short bullet points, plain text, no wide markdown tables).",
+            "",
+            "LIVE MYSQL WORKSPACE DATA:",
+            workspaceContext,
+          ].join("\n"),
+        },
+      ],
+    },
+    contents,
+    generationConfig: {
+      temperature: 0.2,
+      maxOutputTokens: 600,
+    },
+  };
+
+  let response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+
+  if (response.status === 404 && !process.env.GEMINI_MODEL) {
+    cachedFlashModel = "";
+    const discovered = await resolveGeminiModel(apiKey);
+    if (discovered !== model) {
+      response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(discovered)}:generateContent`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
+          body: JSON.stringify(payload),
+        },
+      );
+    }
+  }
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => "");
+    throw new Error(`Gemini API HTTP ${response.status}: ${errText.slice(0, 200)}`);
+  }
+
+  const data = await response.json();
+  const replyText = data?.candidates?.[0]?.content?.parts
+    ?.map((p) => p.text || "")
+    .join("")
+    .trim();
+
+  if (!replyText) throw new Error("Gemini API returned an empty response.");
+  return replyText;
+}
+
+function answerFromSqlRules({ cleanMessage, lower, employees, records, employeeById, schedule, targetDate, targetMonth, offset }) {
   const dayRecords = records.filter((r) => r.date === targetDate);
   const dayByEmployee = new Map(dayRecords.map((r) => [r.employeeId, r]));
   const clockedInNow = dayRecords.filter((r) => !r.exitAt);
@@ -286,7 +428,6 @@ export async function answerAdminQuestion(db, { message, date, tzOffsetMinutes =
     };
   }
 
-  // Try matching an employee by name, email, card ID, or department from query tokens
   const stripped = lower
     .replace(/\b(who is|find|lookup|search|show|about|details|for|employee|staff|card|department|status|attendance|today|yesterday)\b/g, " ")
     .replace(/[^\w@.\s-]/g, " ")
@@ -315,5 +456,66 @@ export async function answerAdminQuestion(db, { message, date, tzOffsetMinutes =
   return {
     reply: `I can look up live attendance and employee data for you, but I didn't quite catch "${cleanMessage}". Try asking about today's summary, late arrivals, absent staff, open shifts, overtime, departments, work schedule, or an employee's name/card ID.`,
     suggestions: DEFAULT_SUGGESTIONS,
+  };
+}
+
+/**
+ * Generates an admin-only response using Gemini AI (when GEMINI_API_KEY is set) grounded in live MySQL data,
+ * falling back cleanly to deterministic MySQL query handling if no key is configured or the upstream call fails.
+ */
+export async function answerAdminQuestion(db, { message, date, tzOffsetMinutes = 0, history = [] }) {
+  const cleanMessage = String(message || "").trim();
+  const lower = cleanMessage.toLowerCase();
+  const offset = Number.isFinite(Number(tzOffsetMinutes)) ? Number(tzOffsetMinutes) : 0;
+  const targetDate = resolveTargetDate(cleanMessage, date, offset);
+  const targetMonth = targetDate.slice(0, 7);
+
+  const [[employees], [attendanceRows], [scheduleRows]] = await Promise.all([
+    db.execute("SELECT id, name, email, department, card_id AS cardId FROM employees ORDER BY name"),
+    db.execute("SELECT id, employee_id AS employeeId, work_date AS workDate, entry_at AS entryAt, exit_at AS exitAt FROM attendance ORDER BY work_date DESC, entry_at DESC"),
+    db.execute("SELECT TIME_FORMAT(check_in_time, '%H:%i') AS checkInTime, TIME_FORMAT(check_out_time, '%H:%i') AS checkOutTime FROM work_schedule WHERE id = 1"),
+  ]);
+
+  const schedule = scheduleRows[0] || { checkInTime: "09:00", checkOutTime: "17:00" };
+  const employeeById = new Map(employees.map((e) => [e.id, e]));
+  const records = attendanceRows.map((r) => ({
+    id: r.id,
+    employeeId: r.employeeId,
+    date: toDateStr(r.workDate),
+    entryAt: toIsoUtc(r.entryAt),
+    exitAt: toIsoUtc(r.exitAt),
+  }));
+
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (apiKey) {
+    try {
+      const workspaceContext = buildWorkspaceContext({
+        employees,
+        records,
+        employeeById,
+        schedule,
+        targetDate,
+        offset,
+      });
+      const reply = await askGemini({ apiKey, message: cleanMessage, history, workspaceContext });
+      return { reply, suggestions: DEFAULT_SUGGESTIONS, mode: "gemini" };
+    } catch (error) {
+      console.error("Gemini assistant fallback:", error.message);
+    }
+  }
+
+  return {
+    ...answerFromSqlRules({
+      cleanMessage,
+      lower,
+      employees,
+      records,
+      employeeById,
+      schedule,
+      targetDate,
+      targetMonth,
+      offset,
+    }),
+    mode: "sql",
   };
 }

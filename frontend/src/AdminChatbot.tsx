@@ -67,12 +67,17 @@ export default function AdminChatbot({
     setSending(true);
 
     try {
+      const history = messages
+        .filter((m) => m.id !== "welcome" && !m.error)
+        .slice(-10)
+        .map((m) => ({ sender: m.sender, text: m.text }));
       const data = await requestApi<AdminChatResponse>("admin/chat", {
         method: "POST",
         body: JSON.stringify({
           message: trimmed,
           date: selectedDate,
           tzOffsetMinutes: new Date().getTimezoneOffset(),
+          history,
         }),
       });
       setMessages((prev) => [

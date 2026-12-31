@@ -143,6 +143,7 @@ export async function handleApiRequest(req, res) {
         message,
         date: typeof input.date === "string" ? input.date : undefined,
         tzOffsetMinutes: input.tzOffsetMinutes,
+        history: Array.isArray(input.history) ? input.history : [],
       });
       return send(res, 200, result);
     }
