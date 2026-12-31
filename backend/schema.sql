@@ -65,5 +65,15 @@ CREATE TABLE IF NOT EXISTS rag_metadata (
   embedding_model VARCHAR(128) NULL
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS rag_schedule (
+  id TINYINT UNSIGNED PRIMARY KEY,
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  train_time TIME NOT NULL DEFAULT '09:00:00',
+  tz_offset_minutes SMALLINT NOT NULL DEFAULT 0,
+  time_zone VARCHAR(64) NULL,
+  last_auto_trained_date DATE NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
 INSERT IGNORE INTO work_schedule (id, check_in_time, check_out_time)
 VALUES (1, '09:00:00', '17:00:00');

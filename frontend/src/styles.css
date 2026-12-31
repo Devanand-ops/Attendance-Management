@@ -705,3 +705,87 @@ tr:hover td { background: #ffffff05; }
   color: #7d8ba3;
   font-size: 10px;
 }
+
+.admin-timing-section {
+  border-bottom: 1px solid #222f46;
+  background: #10192a;
+}
+.admin-timing-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  border: 0;
+  background: transparent;
+  color: #b4c0d4;
+  font-size: 11px;
+  text-align: left;
+}
+.admin-timing-toggle:hover {
+  background: #ffffff06;
+}
+.admin-timing-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.admin-timing-label svg {
+  color: #8f82ff;
+}
+.admin-timing-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #8592a8;
+}
+.admin-timing-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #1a263b;
+  border: 1px solid #2b3a55;
+  color: #9ba8bd;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+.admin-timing-pill.active {
+  background: #163b38;
+  border-color: #2f8b79;
+  color: #82f0d2;
+}
+.admin-timing-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px 10px;
+}
+.admin-timing-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #cdd7e7;
+  font-size: 11px;
+  cursor: pointer;
+}
+.admin-timing-check input {
+  accent-color: #7668f2;
+  cursor: pointer;
+}
+.admin-timing-input {
+  height: 29px;
+  padding: 0 8px;
+  border: 1px solid #2e3e58;
+  border-radius: 6px;
+  background: #0a1220;
+  color: #e6ecf6;
+  color-scheme: dark;
+  font-size: 11px;
+}
+.admin-timing-save {
+  margin-left: auto;
+  min-height: 29px;
+  padding: 0 10px;
+  font-size: 10.5px;
+}

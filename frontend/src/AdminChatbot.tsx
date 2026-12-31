@@ -1,12 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { Bot, Clock3, Database, MessageSquare, RefreshCw, RotateCcw, Send, ShieldCheck, X } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronUp, Clock3, Database, MessageSquare, RefreshCw, RotateCcw, Send, ShieldCheck, Timer, X } from "lucide-react";
 
 type ChatMessage = {
   id: string;
   sender: "user" | "assistant";
   text: string;
   error?: boolean;
+};
+
+type TrainSchedule = {
+  enabled: boolean;
+  trainTime: string;
+  tzOffsetMinutes: number;
+  timeZone: string;
+  lastAutoTrainedDate: string | null;
 };
 
 type RagStatus = {
@@ -16,6 +24,7 @@ type RagStatus = {
   employeeCount: number;
   attendanceCount: number;
   embeddingModel: string | null;
+  schedule?: TrainSchedule;
 };
 
 type AdminChatResponse = {
@@ -48,11 +57,17 @@ function formatLiveClock(date: Date) {
   }).format(date);
 }
 
+function formatTime12(hhmm: string) {
+  const [h, m] = hhmm.split(":").map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return hhmm;
+  return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(2000, 0, 1, h, m));
+}
+
 function welcomeMessage(selectedDate: string): ChatMessage {
   return {
     id: "welcome",
     sender: "assistant",
-    text: `Hi! I'm the Daymark Admin Assistant powered by RAG. Click Train to index your latest employees, attendance, and schedule data (${selectedDate}), then ask me anything.`,
+    text: `Hi! I'm the Daymark Admin Assistant powered by RAG. Click Train anytime or set a daily timing below to train automatically on your latest dataset (${selectedDate}).`,
   };
 }
 
@@ -67,6 +82,11 @@ export default function AdminChatbot({
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [training, setTraining] = useState(false);
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [timingOpen, setTimingOpen] = useState(false);
+  const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [scheduleTime, setScheduleTime] = useState("09:00");
+  const [savedSchedule, setSavedSchedule] = useState<TrainSchedule | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [ragStatus, setRagStatus] = useState<RagStatus | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>(() => [welcomeMessage(selectedDate)]);
@@ -89,17 +109,72 @@ export default function AdminChatbot({
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    requestApi<RagStatus>("admin/chat/status")
-      .then((status) => {
-        if (!cancelled) setRagStatus(status);
-      })
-      .catch(() => {
-        /* ignore initial status check error */
-      });
+    const syncStatus = () => {
+      requestApi<RagStatus>("admin/chat/status")
+        .then((status) => {
+          if (cancelled) return;
+          setRagStatus(status);
+          if (status.schedule) {
+            setSavedSchedule(status.schedule);
+            setScheduleEnabled(status.schedule.enabled);
+            setScheduleTime(status.schedule.trainTime || "09:00");
+          }
+        })
+        .catch(() => {
+          /* ignore status check error */
+        });
+    };
+    syncStatus();
+    const poll = window.setInterval(syncStatus, 30000);
     return () => {
       cancelled = true;
+      window.clearInterval(poll);
     };
   }, [open, requestApi]);
+
+  async function saveTiming(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (savingSchedule) return;
+    setSavingSchedule(true);
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    try {
+      const res = await requestApi<{ ok: boolean; schedule: TrainSchedule }>("admin/chat/schedule", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: scheduleEnabled,
+          trainTime: scheduleTime,
+          tzOffsetMinutes: new Date().getTimezoneOffset(),
+          timeZone,
+        }),
+      });
+      setSavedSchedule(res.schedule);
+      setScheduleEnabled(res.schedule.enabled);
+      setScheduleTime(res.schedule.trainTime);
+      setTimingOpen(false);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `s-${Date.now()}`,
+          sender: "assistant",
+          text: res.schedule.enabled
+            ? `Daily auto-training enabled for ${formatTime12(res.schedule.trainTime)}${res.schedule.timeZone ? ` (${res.schedule.timeZone})` : ""}. The model will train automatically on your latest dataset at that time every day.`
+            : "Daily auto-training has been turned off.",
+        },
+      ]);
+    } catch (error) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `se-${Date.now()}`,
+          sender: "assistant",
+          text: (error as Error).message || "Failed to save training timing.",
+          error: true,
+        },
+      ]);
+    } finally {
+      setSavingSchedule(false);
+    }
+  }
 
   async function trainModel() {
     if (training || sending) return;
@@ -112,7 +187,7 @@ export default function AdminChatbot({
           tzOffsetMinutes: new Date().getTimezoneOffset(),
         }),
       });
-      setRagStatus(result);
+      setRagStatus((prev) => ({ ...result, schedule: prev?.schedule }));
       const embedInfo = result.embeddingModel ? ` using ${result.embeddingModel} embeddings` : "";
       setMessages((prev) => [
         ...prev,
@@ -174,6 +249,7 @@ export default function AdminChatbot({
           employeeCount: prev?.employeeCount ?? 0,
           attendanceCount: prev?.attendanceCount ?? 0,
           embeddingModel: prev?.embeddingModel ?? null,
+          schedule: prev?.schedule,
         }));
       }
       setMessages((prev) => [
@@ -215,6 +291,10 @@ export default function AdminChatbot({
     : ragStatus?.trained
       ? `RAG trained · ${ragStatus.chunkCount} chunks · ${formatTrainedTime(ragStatus.trainedAt)}`
       : `Viewing ${selectedDate} · Click Train`;
+
+  const scheduleSummary = savedSchedule?.enabled
+    ? `Daily at ${formatTime12(savedSchedule.trainTime)}`
+    : "Off";
 
   return (
     <div className="admin-chat-root" aria-live="polite">
@@ -274,6 +354,49 @@ export default function AdminChatbot({
               <time dateTime={now.toISOString()}>{formatLiveClock(now)}</time>
             </span>
             <span className="admin-chat-tz">{Intl.DateTimeFormat().resolvedOptions().timeZone}</span>
+          </div>
+
+          <div className="admin-timing-section">
+            <button
+              type="button"
+              className="admin-timing-toggle"
+              onClick={() => setTimingOpen((prev) => !prev)}
+              aria-expanded={timingOpen}
+            >
+              <span className="admin-timing-label">
+                <Timer size={13} />
+                <span>Auto-train timing</span>
+              </span>
+              <span className="admin-timing-status">
+                <span className={`admin-timing-pill${savedSchedule?.enabled ? " active" : ""}`}>{scheduleSummary}</span>
+                {timingOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </span>
+            </button>
+
+            {timingOpen && (
+              <form className="admin-timing-form" onSubmit={saveTiming}>
+                <label className="admin-timing-check">
+                  <input
+                    type="checkbox"
+                    checked={scheduleEnabled}
+                    onChange={(e) => setScheduleEnabled(e.target.checked)}
+                  />
+                  <span>Train daily at</span>
+                </label>
+                <input
+                  type="time"
+                  className="admin-timing-input"
+                  value={scheduleTime}
+                  onChange={(e) => setScheduleTime(e.target.value)}
+                  required
+                  aria-label="Daily training time"
+                />
+                <button type="submit" className="button button-primary admin-timing-save" disabled={savingSchedule}>
+                  <Check size={13} />
+                  <span>{savingSchedule ? "Saving…" : "Save"}</span>
+                </button>
+              </form>
+            )}
           </div>
 
           <div className="admin-chat-messages" ref={listRef}>

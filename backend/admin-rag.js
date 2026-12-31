@@ -11,8 +11,17 @@ let memoryRagStore = {
   chunks: [],
 };
 
+let memorySchedule = {
+  enabled: false,
+  trainTime: "09:00",
+  tzOffsetMinutes: 0,
+  timeZone: "",
+  lastAutoTrainedDate: null,
+};
+
 let tablesReady = false;
 let dbPersistenceAvailable = true;
+let isAutoTraining = false;
 
 function formatClock(isoString, tzOffsetMinutes, includeSeconds = false) {
   if (!isoString) return "—";
@@ -132,6 +141,17 @@ async function ensureRagTables(db) {
         employee_count INT UNSIGNED NOT NULL DEFAULT 0,
         attendance_count INT UNSIGNED NOT NULL DEFAULT 0,
         embedding_model VARCHAR(128) NULL
+      ) ENGINE=InnoDB
+    `);
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS rag_schedule (
+        id TINYINT UNSIGNED PRIMARY KEY,
+        enabled BOOLEAN NOT NULL DEFAULT FALSE,
+        train_time TIME NOT NULL DEFAULT '09:00:00',
+        tz_offset_minutes SMALLINT NOT NULL DEFAULT 0,
+        time_zone VARCHAR(64) NULL,
+        last_auto_trained_date DATE NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
       ) ENGINE=InnoDB
     `);
     tablesReady = true;
@@ -544,4 +564,101 @@ export async function retrieveRelevantChunks(index, { query, targetDate, apiKey,
   }
 
   return selected;
+}
+
+export async function getTrainSchedule(db) {
+  if (await ensureRagTables(db)) {
+    const [rows] = await db.execute(
+      "SELECT enabled, TIME_FORMAT(train_time, '%H:%i') AS trainTime, tz_offset_minutes AS tzOffsetMinutes, time_zone AS timeZone, last_auto_trained_date AS lastAutoTrainedDate FROM rag_schedule WHERE id = 1 LIMIT 1",
+    );
+    if (rows[0]) {
+      memorySchedule = {
+        enabled: Boolean(rows[0].enabled),
+        trainTime: rows[0].trainTime || "09:00",
+        tzOffsetMinutes: Number(rows[0].tzOffsetMinutes || 0),
+        timeZone: rows[0].timeZone || "",
+        lastAutoTrainedDate: rows[0].lastAutoTrainedDate ? toDateStr(rows[0].lastAutoTrainedDate) : null,
+      };
+      return memorySchedule;
+    }
+  }
+  return { ...memorySchedule };
+}
+
+export async function saveTrainSchedule(db, { enabled, trainTime, tzOffsetMinutes = 0, timeZone = "" }) {
+  const cleanEnabled = Boolean(enabled);
+  const cleanTime = typeof trainTime === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(trainTime) ? trainTime : null;
+  if (!cleanTime) throw new Error("Enter a valid daily training time (HH:MM).");
+
+  const offset = Number.isFinite(Number(tzOffsetMinutes)) ? Math.trunc(Number(tzOffsetMinutes)) : 0;
+  const tz = typeof timeZone === "string" ? timeZone.trim().slice(0, 64) : "";
+
+  const current = await getTrainSchedule(db);
+  const resetLastRun = current.trainTime !== cleanTime || (!current.enabled && cleanEnabled);
+  const nextLastDate = resetLastRun ? null : current.lastAutoTrainedDate;
+
+  memorySchedule = {
+    enabled: cleanEnabled,
+    trainTime: cleanTime,
+    tzOffsetMinutes: offset,
+    timeZone: tz,
+    lastAutoTrainedDate: nextLastDate,
+  };
+
+  if (await ensureRagTables(db)) {
+    await db.execute(
+      "REPLACE INTO rag_schedule (id, enabled, train_time, tz_offset_minutes, time_zone, last_auto_trained_date) VALUES (1, ?, ?, ?, ?, ?)",
+      [cleanEnabled, `${cleanTime}:00`, offset, tz || null, nextLastDate],
+    );
+  }
+
+  return { ...memorySchedule };
+}
+
+export async function runScheduledTrainIfDue(db, nowMs = Date.now()) {
+  if (isAutoTraining) return { ran: false, reason: "already-running" };
+  const schedule = await getTrainSchedule(db);
+  if (!schedule.enabled) return { ran: false, reason: "disabled" };
+
+  const localNow = new Date(nowMs - schedule.tzOffsetMinutes * 60000);
+  const localDate = localNow.toISOString().slice(0, 10);
+  if (schedule.lastAutoTrainedDate === localDate) {
+    return { ran: false, reason: "already-trained-today" };
+  }
+
+  const nowMinutes = localNow.getUTCHours() * 60 + localNow.getUTCMinutes();
+  const [hh, mm] = schedule.trainTime.split(":").map(Number);
+  const targetMinutes = hh * 60 + mm;
+
+  if (nowMinutes < targetMinutes || nowMinutes > targetMinutes + 5) {
+    return { ran: false, reason: "not-due" };
+  }
+
+  isAutoTraining = true;
+  try {
+    const result = await trainAdminRag(db, {
+      date: localDate,
+      tzOffsetMinutes: schedule.tzOffsetMinutes,
+    });
+    memorySchedule = { ...memorySchedule, lastAutoTrainedDate: localDate };
+    if (await ensureRagTables(db)) {
+      await db.execute("UPDATE rag_schedule SET last_auto_trained_date = ? WHERE id = 1", [localDate]);
+    }
+    console.log(`Auto-trained RAG model at scheduled time ${schedule.trainTime} (${localDate}): ${result.chunkCount} chunks.`);
+    return { ran: true, result, localDate };
+  } finally {
+    isAutoTraining = false;
+  }
+}
+
+export function startAutoTrainScheduler(db, intervalMs = 30000) {
+  const tick = () => {
+    runScheduledTrainIfDue(db).catch((error) => {
+      console.error("Scheduled RAG training error:", error.message);
+    });
+  };
+  tick();
+  const timer = setInterval(tick, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
 }

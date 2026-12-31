@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { answerAdminQuestion } from "./admin-chat.js";
-import { getRagStatus, trainAdminRag } from "./admin-rag.js";
+import { getRagStatus, getTrainSchedule, saveTrainSchedule, trainAdminRag } from "./admin-rag.js";
 import { getPool } from "./db.js";
 
 if (!process.env.VERCEL) {
@@ -145,8 +145,22 @@ export async function handleApiRequest(req, res) {
 
     if (req.method === "GET" && url.pathname === "/api/admin/chat/status") {
       if (!admin) return send(res, 403, { error: "Only admin can view assistant status." });
-      const status = await getRagStatus(db);
-      return send(res, 200, status);
+      const [status, schedule] = await Promise.all([getRagStatus(db), getTrainSchedule(db)]);
+      return send(res, 200, { ...status, schedule });
+    }
+    if (req.method === "PUT" && url.pathname === "/api/admin/chat/schedule") {
+      if (!admin) return send(res, 403, { error: "Only admin can configure training timing." });
+      const input = await body(req);
+      if (typeof input.trainTime !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.trainTime)) {
+        return send(res, 400, { error: "Enter a valid daily training time (HH:MM)." });
+      }
+      const schedule = await saveTrainSchedule(db, {
+        enabled: Boolean(input.enabled),
+        trainTime: input.trainTime,
+        tzOffsetMinutes: input.tzOffsetMinutes,
+        timeZone: typeof input.timeZone === "string" ? input.timeZone : "",
+      });
+      return send(res, 200, { ok: true, schedule });
     }
     if (req.method === "POST" && url.pathname === "/api/admin/chat/train") {
       if (!admin) return send(res, 403, { error: "Only admin can train the assistant." });
