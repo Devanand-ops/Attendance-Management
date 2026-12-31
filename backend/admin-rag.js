@@ -14,15 +14,57 @@ let memoryRagStore = {
 let tablesReady = false;
 let dbPersistenceAvailable = true;
 
-function formatClock(isoString, tzOffsetMinutes) {
+function formatClock(isoString, tzOffsetMinutes, includeSeconds = false) {
   if (!isoString) return "—";
   const localMs = Date.parse(isoString) - tzOffsetMinutes * 60000;
   const d = new Date(localMs);
   const hours24 = d.getUTCHours();
   const mins = String(d.getUTCMinutes()).padStart(2, "0");
+  const secs = String(d.getUTCSeconds()).padStart(2, "0");
   const period = hours24 >= 12 ? "PM" : "AM";
   const hours12 = hours24 % 12 || 12;
-  return `${hours12}:${mins} ${period}`;
+  return includeSeconds ? `${hours12}:${mins}:${secs} ${period}` : `${hours12}:${mins} ${period}`;
+}
+
+export function buildLiveClockSummary({ nowMs, tzOffsetMinutes, timeZone, schedule, employees, records }) {
+  const localNow = new Date(nowMs - tzOffsetMinutes * 60000);
+  const todayDate = localNow.toISOString().slice(0, 10);
+  const nowClock = formatClock(new Date(nowMs).toISOString(), tzOffsetMinutes, true);
+  const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const dayName = dayNames[localNow.getUTCDay()];
+
+  const shiftStartMs = scheduledInstantMs(todayDate, schedule.checkInTime, tzOffsetMinutes);
+  const shiftEndMs = scheduledInstantMs(todayDate, schedule.checkOutTime, tzOffsetMinutes);
+  const diffFromStartMin = Math.round((nowMs - shiftStartMs) / 60000);
+  const diffToEndMin = Math.round((shiftEndMs - nowMs) / 60000);
+
+  let scheduleStatus;
+  if (diffFromStartMin < 0) {
+    scheduleStatus = `Shift starts in ${minutesLabel(Math.abs(diffFromStartMin))} (at ${formatScheduleTime(schedule.checkInTime)}).`;
+  } else if (diffToEndMin > 0) {
+    scheduleStatus = `Shift in progress: ${minutesLabel(diffFromStartMin)} past check-in (${formatScheduleTime(schedule.checkInTime)}); ${minutesLabel(diffToEndMin)} remaining until scheduled check-out (${formatScheduleTime(schedule.checkOutTime)}).`;
+  } else {
+    scheduleStatus = `Past scheduled check-out (${formatScheduleTime(schedule.checkOutTime)}) by ${minutesLabel(Math.abs(diffToEndMin))}.`;
+  }
+
+  const employeeById = new Map(employees.map((e) => [e.id, e]));
+  const openToday = records.filter((r) => r.date === todayDate && !r.exitAt);
+  const openLines = openToday.map((r) => {
+    const emp = employeeById.get(r.employeeId);
+    const elapsedMin = Math.max(0, Math.round((nowMs - Date.parse(r.entryAt)) / 60000));
+    const lateMin = minutesAfterScheduled(r.entryAt, r.date, schedule.checkInTime, tzOffsetMinutes);
+    const extraSoFarMin = Math.max(0, Math.floor((nowMs - shiftEndMs) / 60000));
+    return `- ${emp?.name ?? "Employee"} (${emp?.department ?? "—"}): checked in at ${formatClock(r.entryAt, tzOffsetMinutes)}, elapsed time so far: ${minutesLabel(elapsedMin)}, late at entry: ${lateMin}m, extra past checkout so far: ${minutesLabel(extraSoFarMin)}`;
+  });
+
+  return [
+    `Current local date & time: ${dayName}, ${todayDate} at ${nowClock}${timeZone ? ` (${timeZone})` : ""} (UTC${tzOffsetMinutes <= 0 ? "+" : "-"}${String(Math.floor(Math.abs(tzOffsetMinutes) / 60)).padStart(2, "0")}:${String(Math.abs(tzOffsetMinutes) % 60).padStart(2, "0")}).`,
+    `Work schedule: ${formatScheduleTime(schedule.checkInTime)} to ${formatScheduleTime(schedule.checkOutTime)}.`,
+    scheduleStatus,
+    openLines.length
+      ? `Currently clocked-in employees right now (${openLines.length}):\n${openLines.join("\n")}`
+      : `Currently clocked-in employees on ${todayDate}: none.`,
+  ].join("\n");
 }
 
 function formatScheduleTime(timeStr) {

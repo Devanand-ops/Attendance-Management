@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { Bot, Database, MessageSquare, RefreshCw, RotateCcw, Send, ShieldCheck, X } from "lucide-react";
+import { Bot, Clock3, Database, MessageSquare, RefreshCw, RotateCcw, Send, ShieldCheck, X } from "lucide-react";
 
 type ChatMessage = {
   id: string;
@@ -38,6 +38,16 @@ function formatTrainedTime(iso: string | null) {
   return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(iso));
 }
 
+function formatLiveClock(date: Date) {
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(date);
+}
+
 function welcomeMessage(selectedDate: string): ChatMessage {
   return {
     id: "welcome",
@@ -57,10 +67,18 @@ export default function AdminChatbot({
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [training, setTraining] = useState(false);
+  const [now, setNow] = useState(() => new Date());
   const [ragStatus, setRagStatus] = useState<RagStatus | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>(() => [welcomeMessage(selectedDate)]);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setNow(new Date());
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -143,6 +161,8 @@ export default function AdminChatbot({
           message: trimmed,
           date: selectedDate,
           tzOffsetMinutes: new Date().getTimezoneOffset(),
+          currentTimeIso: new Date().toISOString(),
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           history,
         }),
       });
@@ -247,6 +267,14 @@ export default function AdminChatbot({
               </button>
             </div>
           </header>
+
+          <div className="admin-chat-clockbar" aria-label="Chatbot live clock">
+            <span className="admin-chat-clock">
+              <Clock3 size={12} />
+              <time dateTime={now.toISOString()}>{formatLiveClock(now)}</time>
+            </span>
+            <span className="admin-chat-tz">{Intl.DateTimeFormat().resolvedOptions().timeZone}</span>
+          </div>
 
           <div className="admin-chat-messages" ref={listRef}>
             {messages.map((msg) => (

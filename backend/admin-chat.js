@@ -1,4 +1,4 @@
-import { loadRagIndex, retrieveRelevantChunks, trainAdminRag } from "./admin-rag.js";
+import { buildLiveClockSummary, loadRagIndex, retrieveRelevantChunks, trainAdminRag } from "./admin-rag.js";
 
 function formatClock(isoString, tzOffsetMinutes) {
   if (!isoString) return "—";
@@ -112,7 +112,7 @@ async function resolveGeminiModel(apiKey) {
   return "gemini-3.5-flash-lite";
 }
 
-async function askGeminiWithRag({ apiKey, message, history, retrievedChunks, trainedAt, targetDate }) {
+async function askGeminiWithRag({ apiKey, message, history, retrievedChunks, trainedAt, targetDate, liveClockSummary }) {
   const model = await resolveGeminiModel(apiKey);
   const contents = [];
 
@@ -138,10 +138,14 @@ async function askGeminiWithRag({ apiKey, message, history, retrievedChunks, tra
           text: [
             "You are the Daymark Admin Assistant inside an employee attendance management web app.",
             "Only workspace admins can access this chat.",
-            "Answer the admin's question using the retrieved RAG knowledge chunks below.",
+            "Use BOTH the LIVE CLOCK & REAL-TIME CALCULATIONS and the RETRIEVED RAG CONTEXT below to answer accurately.",
+            "When asked about current time, remaining shift time, elapsed hours worked so far, or current overtime/lateness right now, compute directly from the live clock.",
             "Never invent employees, attendance records, dates, or times. If the retrieved data does not contain the requested info, say so and suggest clicking Train if new records were added recently.",
             "Keep formatting clean for a compact chat panel (short bullet points, plain text, no wide markdown tables).",
             `Selected date in admin view: ${targetDate}. RAG index last trained: ${trainedAt || "just now"}.`,
+            "",
+            "LIVE CLOCK & REAL-TIME CALCULATIONS:",
+            liveClockSummary,
             "",
             "RETRIEVED RAG CONTEXT:",
             ragContext,
@@ -204,7 +208,7 @@ async function askGeminiWithRag({ apiKey, message, history, retrievedChunks, tra
   return replyText;
 }
 
-function answerFromSqlRules({ cleanMessage, lower, employees, records, employeeById, schedule, targetDate, targetMonth, offset }) {
+function answerFromSqlRules({ cleanMessage, lower, employees, records, employeeById, schedule, targetDate, targetMonth, offset, nowMs, liveClockSummary }) {
   const dayRecords = records.filter((r) => r.date === targetDate);
   const dayByEmployee = new Map(dayRecords.map((r) => [r.employeeId, r]));
   const clockedInNow = dayRecords.filter((r) => !r.exitAt);
@@ -218,6 +222,13 @@ function answerFromSqlRules({ cleanMessage, lower, employees, records, employeeB
     }))
     .filter((item) => item.lateMinutes > 0 && item.employee)
     .sort((a, b) => b.lateMinutes - a.lateMinutes);
+
+  if (/\b(current time|what time|clock|time left|remaining time|how long.*so far|worked so far)\b/i.test(lower)) {
+    return {
+      reply: liveClockSummary,
+      suggestions: DEFAULT_SUGGESTIONS,
+    };
+  }
 
   if (/^(hi|hello|hey|help)\b|\bwhat can you do\b|\bcommands?\b/i.test(lower)) {
     return {
@@ -362,15 +373,42 @@ function answerFromSqlRules({ cleanMessage, lower, employees, records, employeeB
 }
 
 /**
- * Answers an admin question using RAG retrieval over the trained workspace index + Gemini generation.
+ * Answers an admin question using RAG retrieval over the trained workspace index + live clock calculations + Gemini generation.
  */
-export async function answerAdminQuestion(db, { message, date, tzOffsetMinutes = 0, history = [] }) {
+export async function answerAdminQuestion(db, { message, date, tzOffsetMinutes = 0, currentTimeIso, timeZone, history = [] }) {
   const cleanMessage = String(message || "").trim();
   const lower = cleanMessage.toLowerCase();
   const offset = Number.isFinite(Number(tzOffsetMinutes)) ? Number(tzOffsetMinutes) : 0;
+  const parsedNow = currentTimeIso ? Date.parse(currentTimeIso) : NaN;
+  const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
   const targetDate = resolveTargetDate(cleanMessage, date, offset);
   const targetMonth = targetDate.slice(0, 7);
   const apiKey = process.env.GEMINI_API_KEY?.trim();
+
+  const [[employees], [attendanceRows], [scheduleRows]] = await Promise.all([
+    db.execute("SELECT id, name, email, department, card_id AS cardId FROM employees ORDER BY name"),
+    db.execute("SELECT id, employee_id AS employeeId, work_date AS workDate, entry_at AS entryAt, exit_at AS exitAt FROM attendance ORDER BY work_date DESC, entry_at DESC"),
+    db.execute("SELECT TIME_FORMAT(check_in_time, '%H:%i') AS checkInTime, TIME_FORMAT(check_out_time, '%H:%i') AS checkOutTime FROM work_schedule WHERE id = 1"),
+  ]);
+
+  const schedule = scheduleRows[0] || { checkInTime: "09:00", checkOutTime: "17:00" };
+  const employeeById = new Map(employees.map((e) => [e.id, e]));
+  const records = attendanceRows.map((r) => ({
+    id: r.id,
+    employeeId: r.employeeId,
+    date: toDateStr(r.workDate),
+    entryAt: toIsoUtc(r.entryAt),
+    exitAt: toIsoUtc(r.exitAt),
+  }));
+
+  const liveClockSummary = buildLiveClockSummary({
+    nowMs,
+    tzOffsetMinutes: offset,
+    timeZone: typeof timeZone === "string" ? timeZone : "",
+    schedule,
+    employees,
+    records,
+  });
 
   let index = await loadRagIndex(db);
   if (!index.trained || !index.chunks.length) {
@@ -396,6 +434,7 @@ export async function answerAdminQuestion(db, { message, date, tzOffsetMinutes =
         retrievedChunks,
         trainedAt: index.trainedAt,
         targetDate,
+        liveClockSummary,
       });
       return {
         reply,
@@ -410,22 +449,6 @@ export async function answerAdminQuestion(db, { message, date, tzOffsetMinutes =
     }
   }
 
-  const [[employees], [attendanceRows], [scheduleRows]] = await Promise.all([
-    db.execute("SELECT id, name, email, department, card_id AS cardId FROM employees ORDER BY name"),
-    db.execute("SELECT id, employee_id AS employeeId, work_date AS workDate, entry_at AS entryAt, exit_at AS exitAt FROM attendance ORDER BY work_date DESC, entry_at DESC"),
-    db.execute("SELECT TIME_FORMAT(check_in_time, '%H:%i') AS checkInTime, TIME_FORMAT(check_out_time, '%H:%i') AS checkOutTime FROM work_schedule WHERE id = 1"),
-  ]);
-
-  const schedule = scheduleRows[0] || { checkInTime: "09:00", checkOutTime: "17:00" };
-  const employeeById = new Map(employees.map((e) => [e.id, e]));
-  const records = attendanceRows.map((r) => ({
-    id: r.id,
-    employeeId: r.employeeId,
-    date: toDateStr(r.workDate),
-    entryAt: toIsoUtc(r.entryAt),
-    exitAt: toIsoUtc(r.exitAt),
-  }));
-
   return {
     ...answerFromSqlRules({
       cleanMessage,
@@ -437,6 +460,8 @@ export async function answerAdminQuestion(db, { message, date, tzOffsetMinutes =
       targetDate,
       targetMonth,
       offset,
+      nowMs,
+      liveClockSummary,
     }),
     mode: "rag-sql",
     trainedAt: index.trainedAt,
