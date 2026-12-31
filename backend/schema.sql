@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS rag_schedule (
   tz_offset_minutes SMALLINT NOT NULL DEFAULT 0,
   time_zone VARCHAR(64) NULL,
   last_auto_trained_date DATE NULL,
+  last_auto_trained_at DATETIME NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 

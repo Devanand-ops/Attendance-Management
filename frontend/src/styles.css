@@ -823,3 +823,72 @@ tr:hover td { background: #ffffff05; }
   padding: 0 10px;
   font-size: 10.5px;
 }
+
+.admin-auto-toast {
+  width: min(340px, calc(100vw - 24px));
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid #359f8d88;
+  border-radius: 12px;
+  background: linear-gradient(155deg, #132c33, #121c2e 70%);
+  box-shadow: 0 18px 46px #0009, 0 0 24px #35b8ca22;
+}
+.admin-auto-toast-icon {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: #1a4745;
+  color: #7df0d6;
+  flex: 0 0 auto;
+}
+.admin-auto-toast-copy {
+  flex: 1;
+  min-width: 0;
+}
+.admin-auto-toast-copy strong {
+  display: block;
+  color: #eafcf8;
+  font: 700 12px "Manrope", sans-serif;
+}
+.admin-auto-toast-copy p {
+  margin: 3px 0 0;
+  color: #b4d5d2;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.admin-auto-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 7px;
+}
+.admin-auto-toast-link,
+.admin-auto-toast-dismiss {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 600;
+}
+.admin-auto-toast-link {
+  color: #82f0d2;
+}
+.admin-auto-toast-dismiss {
+  color: #8b98ae;
+}
+.admin-chat-unread {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #35d4b6;
+  color: #07211d;
+  font-size: 10px;
+  font-weight: 800;
+}

@@ -17,6 +17,7 @@ let memorySchedule = {
   tzOffsetMinutes: 0,
   timeZone: "",
   lastAutoTrainedDate: null,
+  lastAutoTrainedAt: null,
 };
 
 let tablesReady = false;
@@ -151,9 +152,14 @@ async function ensureRagTables(db) {
         tz_offset_minutes SMALLINT NOT NULL DEFAULT 0,
         time_zone VARCHAR(64) NULL,
         last_auto_trained_date DATE NULL,
+        last_auto_trained_at DATETIME NULL,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
       ) ENGINE=InnoDB
     `);
+    const [autoCol] = await db.execute("SHOW COLUMNS FROM rag_schedule LIKE 'last_auto_trained_at'");
+    if (!autoCol.length) {
+      await db.query("ALTER TABLE rag_schedule ADD COLUMN last_auto_trained_at DATETIME NULL");
+    }
     tablesReady = true;
     return true;
   } catch (error) {
@@ -569,7 +575,7 @@ export async function retrieveRelevantChunks(index, { query, targetDate, apiKey,
 export async function getTrainSchedule(db) {
   if (await ensureRagTables(db)) {
     const [rows] = await db.execute(
-      "SELECT enabled, TIME_FORMAT(train_time, '%H:%i') AS trainTime, tz_offset_minutes AS tzOffsetMinutes, time_zone AS timeZone, last_auto_trained_date AS lastAutoTrainedDate FROM rag_schedule WHERE id = 1 LIMIT 1",
+      "SELECT enabled, TIME_FORMAT(train_time, '%H:%i') AS trainTime, tz_offset_minutes AS tzOffsetMinutes, time_zone AS timeZone, last_auto_trained_date AS lastAutoTrainedDate, last_auto_trained_at AS lastAutoTrainedAt FROM rag_schedule WHERE id = 1 LIMIT 1",
     );
     if (rows[0]) {
       memorySchedule = {
@@ -578,6 +584,7 @@ export async function getTrainSchedule(db) {
         tzOffsetMinutes: Number(rows[0].tzOffsetMinutes || 0),
         timeZone: rows[0].timeZone || "",
         lastAutoTrainedDate: rows[0].lastAutoTrainedDate ? toDateStr(rows[0].lastAutoTrainedDate) : null,
+        lastAutoTrainedAt: rows[0].lastAutoTrainedAt ? toIsoUtc(rows[0].lastAutoTrainedAt) : null,
       };
       return memorySchedule;
     }
@@ -603,12 +610,20 @@ export async function saveTrainSchedule(db, { enabled, trainTime, tzOffsetMinute
     tzOffsetMinutes: offset,
     timeZone: tz,
     lastAutoTrainedDate: nextLastDate,
+    lastAutoTrainedAt: current.lastAutoTrainedAt,
   };
 
   if (await ensureRagTables(db)) {
     await db.execute(
-      "REPLACE INTO rag_schedule (id, enabled, train_time, tz_offset_minutes, time_zone, last_auto_trained_date) VALUES (1, ?, ?, ?, ?, ?)",
-      [cleanEnabled, `${cleanTime}:00`, offset, tz || null, nextLastDate],
+      "REPLACE INTO rag_schedule (id, enabled, train_time, tz_offset_minutes, time_zone, last_auto_trained_date, last_auto_trained_at) VALUES (1, ?, ?, ?, ?, ?, ?)",
+      [
+        cleanEnabled,
+        `${cleanTime}:00`,
+        offset,
+        tz || null,
+        nextLastDate,
+        current.lastAutoTrainedAt ? current.lastAutoTrainedAt.slice(0, 19).replace("T", " ") : null,
+      ],
     );
   }
 
@@ -640,12 +655,21 @@ export async function runScheduledTrainIfDue(db, nowMs = Date.now()) {
       date: localDate,
       tzOffsetMinutes: schedule.tzOffsetMinutes,
     });
-    memorySchedule = { ...memorySchedule, lastAutoTrainedDate: localDate };
+    const autoAtIso = result.trainedAt || new Date().toISOString();
+    const autoAtMysql = autoAtIso.slice(0, 19).replace("T", " ");
+    memorySchedule = {
+      ...memorySchedule,
+      lastAutoTrainedDate: localDate,
+      lastAutoTrainedAt: autoAtIso,
+    };
     if (await ensureRagTables(db)) {
-      await db.execute("UPDATE rag_schedule SET last_auto_trained_date = ? WHERE id = 1", [localDate]);
+      await db.execute("UPDATE rag_schedule SET last_auto_trained_date = ?, last_auto_trained_at = ? WHERE id = 1", [
+        localDate,
+        autoAtMysql,
+      ]);
     }
     console.log(`Auto-trained RAG model at scheduled time ${schedule.trainTime} (${localDate}): ${result.chunkCount} chunks.`);
-    return { ran: true, result, localDate };
+    return { ran: true, result, localDate, lastAutoTrainedAt: autoAtIso };
   } finally {
     isAutoTraining = false;
   }

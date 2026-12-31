@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { Bot, Check, ChevronDown, ChevronUp, Clock3, Database, MessageSquare, RefreshCw, RotateCcw, Send, ShieldCheck, Timer, X } from "lucide-react";
+import { Bell, Bot, Check, ChevronDown, ChevronUp, Clock3, Database, MessageSquare, RefreshCw, RotateCcw, Send, ShieldCheck, Timer, X } from "lucide-react";
 
 type ChatMessage = {
   id: string;
@@ -15,6 +15,7 @@ type TrainSchedule = {
   tzOffsetMinutes: number;
   timeZone: string;
   lastAutoTrainedDate: string | null;
+  lastAutoTrainedAt: string | null;
 };
 
 type RagStatus = {
@@ -41,6 +42,8 @@ const INITIAL_SUGGESTIONS = [
   "Department breakdown",
   "Work schedule",
 ];
+
+const LAST_SEEN_AUTO_KEY = "daymark_last_auto_trained_at";
 
 function formatTrainedTime(iso: string | null) {
   if (!iso) return "";
@@ -111,9 +114,18 @@ export default function AdminChatbot({
   const [savedSchedule, setSavedSchedule] = useState<TrainSchedule | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [ragStatus, setRagStatus] = useState<RagStatus | null>(null);
+  const [autoNotice, setAutoNotice] = useState<string | null>(null);
+  const [unreadNotice, setUnreadNotice] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>(() => [welcomeMessage(selectedDate)]);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const openRef = useRef(open);
+  const timingInitializedRef = useRef(false);
+
+  useEffect(() => {
+    openRef.current = open;
+    if (open) setUnreadNotice(false);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -129,7 +141,6 @@ export default function AdminChatbot({
   }, [open, messages.length]);
 
   useEffect(() => {
-    if (!open) return;
     let cancelled = false;
     const syncStatus = () => {
       requestApi<RagStatus>("admin/chat/status")
@@ -138,11 +149,34 @@ export default function AdminChatbot({
           setRagStatus(status);
           if (status.schedule) {
             setSavedSchedule(status.schedule);
-            setScheduleEnabled(status.schedule.enabled);
-            const parts = to12HourParts(status.schedule.trainTime || "09:00");
-            setScheduleHour(parts.hour);
-            setScheduleMinute(parts.minute);
-            setSchedulePeriod(parts.period);
+            if (!timingInitializedRef.current) {
+              timingInitializedRef.current = true;
+              setScheduleEnabled(status.schedule.enabled);
+              const parts = to12HourParts(status.schedule.trainTime || "09:00");
+              setScheduleHour(parts.hour);
+              setScheduleMinute(parts.minute);
+              setSchedulePeriod(parts.period);
+            }
+
+            const autoAt = status.schedule.lastAutoTrainedAt;
+            if (autoAt) {
+              const lastSeen = window.localStorage.getItem(LAST_SEEN_AUTO_KEY);
+              if (lastSeen !== autoAt) {
+                window.localStorage.setItem(LAST_SEEN_AUTO_KEY, autoAt);
+                const when = formatTrainedTime(autoAt);
+                const noticeText = `Daily scheduled training completed at ${when}: indexed ${status.chunkCount} RAG chunk(s) from ${status.employeeCount} employee(s) and ${status.attendanceCount} attendance record(s).`;
+                setAutoNotice(noticeText);
+                if (!openRef.current) setUnreadNotice(true);
+                setMessages((prev) => [
+                  ...prev,
+                  {
+                    id: `auto-${autoAt}`,
+                    sender: "assistant",
+                    text: noticeText,
+                  },
+                ]);
+              }
+            }
           }
         })
         .catch(() => {
@@ -150,12 +184,12 @@ export default function AdminChatbot({
         });
     };
     syncStatus();
-    const poll = window.setInterval(syncStatus, 30000);
+    const poll = window.setInterval(syncStatus, 15000);
     return () => {
       cancelled = true;
       window.clearInterval(poll);
     };
-  }, [open, requestApi]);
+  }, [requestApi]);
 
   async function saveTiming(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -512,6 +546,43 @@ export default function AdminChatbot({
         </section>
       )}
 
+      {autoNotice && (
+        <div className="admin-auto-toast" role="status">
+          <span className="admin-auto-toast-icon">
+            <Bell size={15} />
+          </span>
+          <div className="admin-auto-toast-copy">
+            <strong>Model trained automatically</strong>
+            <p>{autoNotice}</p>
+            <div className="admin-auto-toast-actions">
+              {!open && (
+                <button
+                  type="button"
+                  className="admin-auto-toast-link"
+                  onClick={() => {
+                    setOpen(true);
+                    setAutoNotice(null);
+                  }}
+                >
+                  Open assistant
+                </button>
+              )}
+              <button type="button" className="admin-auto-toast-dismiss" onClick={() => setAutoNotice(null)}>
+                Dismiss
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Dismiss notification"
+            onClick={() => setAutoNotice(null)}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       <button
         type="button"
         className={`admin-chat-launcher${open ? " open" : ""}`}
@@ -521,6 +592,7 @@ export default function AdminChatbot({
       >
         {open ? <X size={18} /> : <MessageSquare size={18} />}
         <span>{open ? "Close" : "Admin Assistant"}</span>
+        {!open && unreadNotice && <span className="admin-chat-unread" aria-label="New training notification">1</span>}
       </button>
     </div>
   );
