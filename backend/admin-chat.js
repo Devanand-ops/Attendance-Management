@@ -93,8 +93,10 @@ async function resolveGeminiModel(apiKey) {
         .map((m) => m.name.replace(/^models\//, ""));
 
       const preferred =
-        candidates.find((name) => /^gemini-\d+(\.\d+)?-flash$/i.test(name)) ||
-        candidates.find((name) => /flash-lite/i.test(name)) ||
+        candidates.find((name) => name === "gemini-flash-latest") ||
+        candidates.find((name) => name === "gemini-3.5-flash-lite") ||
+        candidates.find((name) => name === "gemini-flash-lite-latest") ||
+        candidates.find((name) => /^gemini-3\./i.test(name)) ||
         candidates[0];
       if (preferred) {
         cachedFlashModel = preferred;
@@ -105,7 +107,7 @@ async function resolveGeminiModel(apiKey) {
     // Fall back to default model name if listing models fails.
   }
 
-  return "gemini-2.5-flash";
+  return "gemini-flash-latest";
 }
 
 function buildWorkspaceContext({ employees, records, employeeById, schedule, targetDate, offset }) {
@@ -229,7 +231,8 @@ async function askGemini({ apiKey, message, history, workspaceContext }) {
 
   const data = await response.json();
   const replyText = data?.candidates?.[0]?.content?.parts
-    ?.map((p) => p.text || "")
+    ?.filter((p) => !p.thought && typeof p.text === "string")
+    .map((p) => p.text)
     .join("")
     .trim();
 
